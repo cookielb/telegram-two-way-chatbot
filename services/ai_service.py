@@ -92,11 +92,14 @@ class AIProvider(ABC):
 
 class GeminiProvider(AIProvider):
     def __init__(self, api_key: str, base_url: str = None):
-        client_kwargs = {"api_key": api_key}
+        http_options_kwargs = {"api_version": "v1beta"}
         base_url = (base_url or "").strip()
         if base_url:
-            client_kwargs["http_options"] = types.HttpOptions(baseUrl=base_url)
-        self.client = GeminiClient(**client_kwargs)
+            http_options_kwargs["base_url"] = base_url
+        self.client = GeminiClient(
+            api_key=api_key,
+            http_options=types.HttpOptions(**http_options_kwargs),
+        )
         self.api_key = api_key
         self.base_url = base_url or None
         
