@@ -109,7 +109,7 @@ async def test_user_to_admin_reply_preserves_mapped_target_and_text_quote(monkey
     )
     monkeypatch.setattr(message_relay.db, "save_message_mapping", save)
     bot = AsyncMock()
-    bot.copy_message.return_value = MessageId(502)
+    bot.send_message.return_value = MessageId(502)
 
     result = await message_relay.relay_message(
         bot=bot,
@@ -121,10 +121,9 @@ async def test_user_to_admin_reply_preserves_mapped_target_and_text_quote(monkey
     )
 
     assert result.message_id == 502
-    kwargs = bot.copy_message.await_args.kwargs
+    kwargs = bot.send_message.await_args.kwargs
     assert kwargs["chat_id"] == ADMIN_CHAT_ID
-    assert kwargs["from_chat_id"] == USER_CHAT_ID
-    assert kwargs["message_id"] == 102
+    assert kwargs["text"] == "reply"
     assert kwargs["message_thread_id"] == THREAD_ID
     reply = kwargs["reply_parameters"]
     assert reply.message_id == 501
@@ -223,7 +222,7 @@ async def test_unknown_reply_mapping_degrades_to_unthreaded_copy(monkeypatch):
         AsyncMock(),
     )
     bot = AsyncMock()
-    bot.copy_message.return_value = MessageId(504)
+    bot.send_message.return_value = MessageId(504)
 
     await message_relay.relay_message(
         bot=bot,
@@ -234,8 +233,8 @@ async def test_unknown_reply_mapping_degrades_to_unthreaded_copy(monkeypatch):
         source_side="user",
     )
 
-    assert bot.copy_message.await_count == 1
-    assert bot.copy_message.await_args.kwargs["reply_parameters"] is None
+    assert bot.send_message.await_count == 1
+    assert bot.send_message.await_args.kwargs["reply_parameters"] is None
 
 
 @pytest.mark.asyncio
@@ -262,7 +261,7 @@ async def test_external_channel_reply_preserves_cross_chat_target(monkeypatch):
         AsyncMock(),
     )
     bot = AsyncMock()
-    bot.copy_message.return_value = MessageId(508)
+    bot.send_message.return_value = MessageId(508)
 
     copied = await message_relay.relay_message(
         bot=bot,
@@ -274,7 +273,7 @@ async def test_external_channel_reply_preserves_cross_chat_target(monkeypatch):
     )
 
     assert copied.message_id == 508
-    reply = bot.copy_message.await_args.kwargs["reply_parameters"]
+    reply = bot.send_message.await_args.kwargs["reply_parameters"]
     assert reply.message_id == 88
     assert reply.chat_id == -100777
     assert reply.quote == "channel quote"
@@ -307,7 +306,7 @@ async def test_invalid_quote_falls_back_to_plain_reply(monkeypatch):
         AsyncMock(),
     )
     bot = AsyncMock()
-    bot.copy_message.side_effect = [BadRequest("quote not found"), MessageId(505)]
+    bot.send_message.side_effect = [BadRequest("quote not found"), MessageId(505)]
 
     result = await message_relay.relay_message(
         bot=bot,
@@ -319,9 +318,9 @@ async def test_invalid_quote_falls_back_to_plain_reply(monkeypatch):
     )
 
     assert result.message_id == 505
-    assert bot.copy_message.await_count == 2
-    first_reply = bot.copy_message.await_args_list[0].kwargs["reply_parameters"]
-    second_reply = bot.copy_message.await_args_list[1].kwargs["reply_parameters"]
+    assert bot.send_message.await_count == 2
+    first_reply = bot.send_message.await_args_list[0].kwargs["reply_parameters"]
+    second_reply = bot.send_message.await_args_list[1].kwargs["reply_parameters"]
     assert first_reply.quote == "quoted"
     assert second_reply.message_id == 501
     assert second_reply.quote is None
@@ -345,7 +344,7 @@ async def test_single_copy_is_deleted_when_mapping_save_fails(monkeypatch):
         AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
     bot = AsyncMock()
-    bot.copy_message.return_value = MessageId(506)
+    bot.send_message.return_value = MessageId(506)
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         await message_relay.relay_message(
@@ -384,7 +383,7 @@ async def test_single_copy_is_kept_when_failed_save_was_committed(monkeypatch):
         AsyncMock(side_effect=RuntimeError("commit acknowledgement lost")),
     )
     bot = AsyncMock()
-    bot.copy_message.return_value = MessageId(507)
+    bot.send_message.return_value = MessageId(507)
 
     copied = await message_relay.relay_message(
         bot=bot,
@@ -432,7 +431,7 @@ async def test_media_group_is_copied_in_order_and_saved_as_one_mapping_batch(
     )
     monkeypatch.setattr(message_relay.db, "save_message_mappings", save)
     bot = AsyncMock()
-    bot.copy_messages.return_value = (
+    bot.send_media_group.return_value = (
         MessageId(601),
         MessageId(602),
         MessageId(603),
@@ -448,13 +447,16 @@ async def test_media_group_is_copied_in_order_and_saved_as_one_mapping_batch(
     )
 
     assert tuple(item.message_id for item in copied) == (601, 602, 603)
-    bot.copy_messages.assert_awaited_once_with(
-        chat_id=ADMIN_CHAT_ID,
-        from_chat_id=USER_CHAT_ID,
-        message_ids=[201, 202, 203],
-        message_thread_id=THREAD_ID,
-    )
-    bot.send_media_group.assert_not_awaited()
+    bot.send_media_group.assert_awaited_once()
+    kwargs = bot.send_media_group.await_args.kwargs
+    assert kwargs["chat_id"] == ADMIN_CHAT_ID
+    assert kwargs["message_thread_id"] == THREAD_ID
+    assert [item.caption for item in kwargs["media"]] == [
+        "caption 201",
+        "caption 202",
+        "caption 203",
+    ]
+    bot.copy_messages.assert_not_awaited()
     assert lookup.await_count == 3
     save.assert_awaited_once()
     mappings = save.await_args.args[0]
@@ -539,7 +541,7 @@ async def test_media_group_copies_are_deleted_when_mapping_batch_save_fails(
         AsyncMock(side_effect=RuntimeError("batch mapping failed")),
     )
     bot = AsyncMock()
-    bot.copy_messages.return_value = (MessageId(611), MessageId(612))
+    bot.send_media_group.return_value = (MessageId(611), MessageId(612))
 
     with pytest.raises(RuntimeError, match="batch mapping failed"):
         await message_relay.relay_media_group(
@@ -580,7 +582,7 @@ async def test_media_group_is_kept_when_failed_batch_save_was_committed(monkeypa
         AsyncMock(side_effect=RuntimeError("commit acknowledgement lost")),
     )
     bot = AsyncMock()
-    bot.copy_messages.return_value = (MessageId(613), MessageId(614))
+    bot.send_media_group.return_value = (MessageId(613), MessageId(614))
 
     copied = await message_relay.relay_media_group(
         bot=bot,
@@ -606,7 +608,7 @@ async def test_partial_media_group_copy_is_deleted_and_never_mapped(monkeypatch)
     save = AsyncMock()
     monkeypatch.setattr(message_relay.db, "save_message_mappings", save)
     bot = AsyncMock()
-    bot.copy_messages.return_value = (MessageId(621), MessageId(622))
+    bot.send_media_group.return_value = (MessageId(621), MessageId(622))
 
     with pytest.raises(RuntimeError, match="数量与源消息不一致"):
         await message_relay.relay_media_group(

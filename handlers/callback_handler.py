@@ -181,10 +181,37 @@ async def _process_verification_callback(
                 )
 
 
+class _OnceAnswerQuery:
+    def __init__(self, query):
+        self._query = query
+        self.answered = False
+
+    async def answer(self, *args, **kwargs):
+        if self.answered:
+            return False
+        self.answered = True
+        return await self._query.answer(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._query, name)
+
+
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    
+    raw_query = update.callback_query
+    if not raw_query:
+        return
+    query = _OnceAnswerQuery(raw_query)
+    try:
+        await _handle_callback_query(query, context)
+    finally:
+        if not query.answered:
+            try:
+                await query.answer()
+            except TelegramError:
+                pass
+
+
+async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     user_id = query.from_user.id
     
@@ -539,6 +566,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with db.db_manager.get_connection() as conn:
             await conn.execute("UPDATE settings SET value = ? WHERE key = 'ai_provider'", (new_provider,))
             await conn.commit()
+        from services.ai_service import ai_service
+        ai_service.invalidate_settings_cache()
             
         await query.answer(f"已切换 AI 提供商为 {new_provider.upper()}")
         
@@ -614,8 +643,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         from services.ai_service import ai_service
         
-        await query.answer("正在获取模型列表...", show_alert=False)
-        
         try:
             models = await ai_service.get_available_models(provider_type)
         except Exception as e:
@@ -653,6 +680,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with db.db_manager.get_connection() as conn:
             await conn.execute("UPDATE settings SET value = ? WHERE key = ?", (model_name, setting_key))
             await conn.commit()
+        from services.ai_service import ai_service
+        ai_service.invalidate_settings_cache()
 
         await query.answer(f"已设置 {provider_type.upper()} {feature_type} 模型为 {model_name}")
 
@@ -685,6 +714,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         async with db.db_manager.get_connection() as conn:
             await conn.execute("UPDATE settings SET value = ? WHERE key = ?", (model_name, setting_key))
             await conn.commit()
+        from services.ai_service import ai_service
+        ai_service.invalidate_settings_cache()
             
         await query.answer(f"已设置 {provider_type.upper()} {feature_type} 模型为 {model_name}")
         

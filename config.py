@@ -19,7 +19,6 @@ class Config:
     ENABLE_AI_FILTER = os.getenv('ENABLE_AI_FILTER', 'true').lower() == 'true'
     AI_CONFIDENCE_THRESHOLD = int(os.getenv('AI_CONFIDENCE_THRESHOLD', '70'))
     
-    AI_REVIEW_THRESHOLD = int(os.getenv('AI_REVIEW_THRESHOLD', '40'))
     AI_NEW_USER_REVIEW_THRESHOLD = int(os.getenv('AI_NEW_USER_REVIEW_THRESHOLD', '25'))
     AI_TIMEOUT_SECONDS = int(os.getenv('AI_TIMEOUT_SECONDS', '20'))
     AI_RETRY_ATTEMPTS = int(os.getenv('AI_RETRY_ATTEMPTS', '2'))
@@ -41,8 +40,8 @@ class Config:
 
     @classmethod
     def validate(cls):
-        if not 0 <= cls.AI_NEW_USER_REVIEW_THRESHOLD <= cls.AI_REVIEW_THRESHOLD < cls.AI_CONFIDENCE_THRESHOLD <= 100:
-            raise ValueError("审查阈值需满足 0 <= 新用户待审核阈值 <= 待审核阈值 < 拦截阈值 <= 100")
+        if not 0 <= cls.AI_NEW_USER_REVIEW_THRESHOLD < cls.AI_CONFIDENCE_THRESHOLD <= 100:
+            raise ValueError("审查阈值需满足 0 <= 待审核阈值 < 拦截阈值 <= 100")
         if not 1 <= cls.AI_RETRY_ATTEMPTS <= 3 or cls.AI_TIMEOUT_SECONDS <= 0:
             raise ValueError("AI 重试次数应为 1～3，超时必须大于 0")
         if cls.AI_ALERT_INTERVAL_SECONDS <= 0:

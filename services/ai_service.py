@@ -101,12 +101,7 @@ class GeminiProvider(AIProvider):
         self.base_url = base_url or None
         
     async def _get_model_name(self, setting_key: str, default: str) -> str:
-         async with db_manager.get_connection() as db:
-            cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (setting_key,))
-            row = await cursor.fetchone()
-            if row:
-                return row[0]
-            return default
+        return await ai_service._get_setting(setting_key, default)
 
     async def analyze_message(self, text: str, image_bytes: bytes = None) -> dict:
         model_name = await self._get_model_name('gemini_model_filter', 'gemini-2.5-flash')
@@ -291,12 +286,7 @@ class OpenAIProvider(AIProvider):
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
 
     async def _get_model_name(self, setting_key: str, default: str) -> str:
-         async with db_manager.get_connection() as db:
-            cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (setting_key,))
-            row = await cursor.fetchone()
-            if row:
-                return row[0]
-            return default
+        return await ai_service._get_setting(setting_key, default)
 
     async def analyze_message(self, text: str, image_bytes: bytes = None) -> dict:
         model_name = await self._get_model_name('openai_model_filter', 'gpt-4.1')
@@ -472,29 +462,52 @@ class AIService:
         if cls._instance is None:
             cls._instance = super(AIService, cls).__new__(cls)
             cls._instance.provider = None
+            cls._instance._provider_cache = {}
+            cls._instance._settings_cache = {}
         return cls._instance
 
-    async def get_provider(self) -> AIProvider:
+    def invalidate_settings_cache(self):
+        self._settings_cache.clear()
+
+    async def _get_setting(self, key: str, default: str) -> str:
+        if key in self._settings_cache:
+            return self._settings_cache[key]
         async with db_manager.get_connection() as db:
-            cursor = await db.execute("SELECT value FROM settings WHERE key = 'ai_provider'")
+            cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
             row = await cursor.fetchone()
-            provider_type = row[0] if row else 'gemini'
-        
+            value = row[0] if row else default
+        self._settings_cache[key] = value
+        return value
+
+    def _get_or_create_provider(self, provider_type: str) -> AIProvider:
         if provider_type == 'gemini':
             if not config.GEMINI_API_KEY:
                 return None
-            return GeminiProvider(config.GEMINI_API_KEY, config.GEMINI_BASE_URL)
+            cache_key = ('gemini', config.GEMINI_API_KEY, config.GEMINI_BASE_URL)
+            cached = self._provider_cache.get(cache_key)
+            if cached is None:
+                cached = GeminiProvider(config.GEMINI_API_KEY, config.GEMINI_BASE_URL)
+                self._provider_cache[cache_key] = cached
+            return cached
         elif provider_type == 'openai':
             if not config.OPENAI_API_KEY:
                 return None
-            return OpenAIProvider(config.OPENAI_API_KEY, config.OPENAI_BASE_URL)
+            cache_key = ('openai', config.OPENAI_API_KEY, config.OPENAI_BASE_URL)
+            cached = self._provider_cache.get(cache_key)
+            if cached is None:
+                cached = OpenAIProvider(config.OPENAI_API_KEY, config.OPENAI_BASE_URL)
+                self._provider_cache[cache_key] = cached
+            return cached
         return None
 
-    async def analyze_message(self, message, image_bytes: bytes = None, *, strict=False) -> dict:
+    async def get_provider(self) -> AIProvider:
+        provider_type = await self._get_setting('ai_provider', 'gemini')
+        return self._get_or_create_provider(provider_type)
+
+    async def analyze_message(self, message, image_bytes: bytes = None, *, strict=True) -> dict:
         if not config.ENABLE_AI_FILTER:
             return {"status": "skipped", "is_spam": False, "reason": "管理员关闭了 AI 审查"}
-        review_threshold = (config.AI_NEW_USER_REVIEW_THRESHOLD if strict
-                            else config.AI_REVIEW_THRESHOLD)
+        review_threshold = config.AI_NEW_USER_REVIEW_THRESHOLD
         provider = None
         error = "UnavailableProvider"
         error_detail = "当前选择的 AI 服务没有可用密钥，请在 /panel 检查服务选择和密钥配置。"
@@ -513,7 +526,7 @@ class AIService:
                 provider_name = 'gemini' if isinstance(provider, GeminiProvider) else 'openai'
                 default_model = 'gemini-2.5-flash' if provider_name == 'gemini' else 'gpt-4.1'
                 result['provider'] = provider_name
-                result['model'] = await provider._get_model_name(provider_name + '_model_filter', default_model)
+                result['model'] = await self._get_setting(provider_name + '_model_filter', default_model)
                 return result
             except Exception as exc:
                 error, error_detail = classify_error(exc)
@@ -547,12 +560,9 @@ class AIService:
         return await provider.generate_autoreply(user_message, knowledge_base_content)
 
     async def get_available_models(self, provider_type: str) -> list:
-        if provider_type == 'gemini':
-            if not config.GEMINI_API_KEY: return []
-            return await GeminiProvider(config.GEMINI_API_KEY, config.GEMINI_BASE_URL).get_models()
-        elif provider_type == 'openai':
-             if not config.OPENAI_API_KEY: return []
-             return await OpenAIProvider(config.OPENAI_API_KEY, config.OPENAI_BASE_URL).get_models()
-        return []
+        provider = self._get_or_create_provider(provider_type)
+        if not provider:
+            return []
+        return await provider.get_models()
 
 ai_service = AIService()

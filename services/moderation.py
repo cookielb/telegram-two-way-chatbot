@@ -12,8 +12,18 @@ from utils.media_converter import sticker_to_image
 logger = logging.getLogger(__name__)
 
 
-async def assess(message, user_id, *, precheck=False):
-    if await db.is_exempted(user_id):
+async def assess(
+    message,
+    user_id,
+    *,
+    precheck=False,
+    _exempted=None,
+    _admin_replied=None,
+    _passed_count=None,
+):
+    if _exempted is None:
+        _exempted = await db.is_exempted(user_id)
+    if _exempted:
         return {'status': 'skipped', 'is_spam': False, 'reason': '管理员设置的内容审查豁免'}
     if not config.ENABLE_AI_FILTER:
         return {'status': 'skipped', 'is_spam': False, 'reason': '管理员关闭了 AI 审查'}
@@ -22,12 +32,16 @@ async def assess(message, user_id, *, precheck=False):
         return local
     if precheck:
         return {'status': 'precheck_passed', 'reason': '快速广告规则未命中，不等于 AI 审查通过'}
-    if await db.has_admin_replied(user_id):
+    if _admin_replied is None:
+        _admin_replied = await db.has_admin_replied(user_id)
+    if _admin_replied:
         return {'status': 'bypassed_after_admin_reply', 'is_spam': False,
                 'category': 'safe', 'reason': '管理员已成功回复，本轮后续消息跳过 AI 审查'}
     # Only the first N delivered messages start AI moderation. Later messages
     # remain subject to blacklist, rate limits and local safety checks.
-    if await store.passed_message_count(user_id) >= config.NEW_USER_STRICT_MESSAGES:
+    if _passed_count is None:
+        _passed_count = await store.passed_message_count(user_id)
+    if _passed_count >= config.NEW_USER_STRICT_MESSAGES:
         return {'status': 'bypassed_after_initial_review', 'is_spam': False,
                 'category': 'safe', 'reason': '用户已完成前几条消息审查，按配置跳过 AI 审核'}
 
@@ -48,8 +62,7 @@ async def assess(message, user_id, *, precheck=False):
         if unsupported or (not message_text(message).strip() and not image_bytes):
             return {'status': 'review', 'is_spam': False, 'category': 'uncertain',
                     'reason': '该媒体内容尚无法完整自动审查，需要人工审核'}
-        strict = await store.passed_message_count(user_id) < config.NEW_USER_STRICT_MESSAGES
-        return await gemini_service.analyze_message(message, image_bytes, strict=strict)
+        return await gemini_service.analyze_message(message, image_bytes)
     except Exception as error:
         logger.warning('内容审查预处理失败: %s', type(error).__name__)
         kind, detail = classify_error(error)
@@ -60,8 +73,42 @@ async def assess(message, user_id, *, precheck=False):
 async def check_batch(updates, context, user_id, *, operation='new', precheck=False):
     from services.moderation_review import notify_review
     messages = [update.effective_message for update in updates]
-    for message in messages:
-        verdict = await assess(message, user_id, precheck=precheck)
+    exempted = await db.is_exempted(user_id)
+    admin_replied = None if (exempted or precheck or not config.ENABLE_AI_FILTER) else await db.has_admin_replied(user_id)
+    passed_count = (
+        None
+        if (exempted or precheck or not config.ENABLE_AI_FILTER or admin_replied)
+        else await store.passed_message_count(user_id)
+    )
+
+    if len(messages) > 1:
+        verdicts = await asyncio.gather(
+            *(
+                assess(
+                    message,
+                    user_id,
+                    precheck=precheck,
+                    _exempted=exempted,
+                    _admin_replied=admin_replied,
+                    _passed_count=passed_count,
+                )
+                for message in messages
+            )
+        )
+    else:
+        verdicts = [
+            await assess(
+                message,
+                user_id,
+                precheck=precheck,
+                _exempted=exempted,
+                _admin_replied=admin_replied,
+                _passed_count=passed_count,
+            )
+            for message in messages
+        ]
+
+    for message, verdict in zip(messages, verdicts):
         if verdict['status'] == 'error':
             verdict = {**verdict, 'status': 'error_allowed'}
             try:

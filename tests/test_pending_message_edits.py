@@ -37,6 +37,8 @@ def _load_user_handler(monkeypatch):
         monkeypatch,
         "services.thread_manager",
         get_or_create_thread=AsyncMock(),
+        invalidate_thread_cache=lambda *args, **kwargs: None,
+        TopicDeletedError=type("TopicDeletedError", (Exception,), {}),
     )
     _stub_module(
         monkeypatch,
@@ -52,6 +54,17 @@ def _load_user_handler(monkeypatch):
         monkeypatch,
         "services.rate_limiter",
         rate_limiter=SimpleNamespace(),
+    )
+    _stub_module(
+        monkeypatch,
+        "services.moderation",
+        check_batch=AsyncMock(return_value=True),
+        assess=AsyncMock(return_value={"status": "passed"}),
+    )
+    _stub_module(
+        monkeypatch,
+        "database.moderation_store",
+        audit=AsyncMock(),
     )
 
     module_path = Path(__file__).resolve().parents[1] / "handlers" / "user_handler.py"
@@ -415,13 +428,20 @@ async def test_closed_topic_is_reopened_and_relay_retried(monkeypatch):
 @pytest.mark.asyncio
 async def test_moderation_status_cleanup_failure_does_not_block_relay(monkeypatch):
     user_handler = _load_user_handler(monkeypatch)
-    analyzing_message = SimpleNamespace(
-        delete=AsyncMock(side_effect=NetworkError("delete failed")),
-        edit_text=AsyncMock(),
+    _stub_module(
+        monkeypatch,
+        "services.moderation",
+        assess=AsyncMock(return_value={"status": "error", "error": "timeout"}),
     )
-    context = SimpleNamespace(
-        bot=SimpleNamespace(send_message=AsyncMock(return_value=analyzing_message)),
+    _stub_module(
+        monkeypatch,
+        "services.ai_alerts",
+        notify_ai_failure=AsyncMock(side_effect=NetworkError("notify failed")),
     )
+    from database import moderation_store
+    audit = AsyncMock()
+    monkeypatch.setattr(moderation_store, "audit", audit)
+    context = SimpleNamespace(bot=SimpleNamespace())
     message = SimpleNamespace(
         message_id=101,
         chat_id=42,
@@ -429,17 +449,6 @@ async def test_moderation_status_cleanup_failure_does_not_block_relay(monkeypatc
         caption=None,
         photo=None,
         sticker=None,
-    )
-    monkeypatch.setattr(
-        user_handler.db,
-        "is_exempted",
-        AsyncMock(return_value=False),
-    )
-    monkeypatch.setattr(
-        user_handler.gemini_service,
-        "analyze_message",
-        AsyncMock(return_value={"is_spam": False}),
-        raising=False,
     )
 
     passed = await user_handler._message_passes_moderation(
@@ -449,7 +458,7 @@ async def test_moderation_status_cleanup_failure_does_not_block_relay(monkeypatc
     )
 
     assert passed is True
-    analyzing_message.delete.assert_awaited_once()
+    audit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
