@@ -159,3 +159,20 @@ async def test_album_moderation_runs_concurrently_and_checks_user_state_once(mon
     assert replied_mock.await_count == 1
     assert count_mock.await_count == 1
     assert audit_mock.await_count == 3
+
+
+def test_gemini_provider_uses_v1beta_api_version(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(ai_service_module, "GeminiClient", FakeClient)
+
+    ai_service_module.GeminiProvider("test-key", "https://proxy.example.com")
+
+    assert captured["api_key"] == "test-key"
+    http_options = captured["http_options"]
+    assert http_options.api_version == "v1beta"
+    assert http_options.base_url == "https://proxy.example.com"
