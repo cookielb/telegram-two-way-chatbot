@@ -1,3 +1,4 @@
+import asyncio
 import aiosqlite
 import os
 import logging
@@ -11,6 +12,11 @@ class DatabaseManager:
         if cls._instance is None:
             cls._instance = super(DatabaseManager, cls).__new__(cls)
             cls._instance.db_path = './data/bot.db'
+            cls._instance._conn = None
+            cls._instance._conn_db_path = None
+            cls._instance._conn_loop = None
+            cls._instance._lock = None
+            cls._instance._lock_loop = None
 
         if db_path is not None:
             cls._instance.db_path = os.fspath(db_path)
@@ -25,15 +31,76 @@ class DatabaseManager:
             os.makedirs(directory, exist_ok=True)
         self._data_directory_ready = True
 
+    def _get_lock(self, loop):
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
+
+    async def _ensure_connection(self, loop):
+        current_path = os.fspath(self.db_path)
+        if (
+            self._conn is not None
+            and self._conn_db_path == current_path
+            and self._conn_loop is loop
+            and getattr(self._conn, "_running", True)
+        ):
+            return self._conn
+
+        if self._conn is not None:
+            old_conn = self._conn
+            old_loop = self._conn_loop
+            self._conn = None
+            self._conn_db_path = None
+            self._conn_loop = None
+            if old_loop is loop:
+                try:
+                    await old_conn.close()
+                except Exception:
+                    pass
+
+        self.ensure_data_directory()
+        conn = await aiosqlite.connect(current_path)
+        await conn.execute('PRAGMA journal_mode = WAL')
+        await conn.execute('PRAGMA synchronous = NORMAL')
+        await conn.execute('PRAGMA foreign_keys = ON')
+        await conn.execute('PRAGMA busy_timeout = 5000')
+        self._conn = conn
+        self._conn_db_path = current_path
+        self._conn_loop = loop
+        return conn
+
+    async def close(self):
+        if self._conn is not None:
+            conn = self._conn
+            conn_loop = self._conn_loop
+            self._conn = None
+            self._conn_db_path = None
+            self._conn_loop = None
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if conn_loop is running_loop:
+                try:
+                    await conn.close()
+                except Exception:
+                    pass
+
     @asynccontextmanager
     async def get_connection(self):
-        db = await aiosqlite.connect(self.db_path)
-        try:
-            await db.execute('PRAGMA foreign_keys = ON')
-            await db.execute('PRAGMA busy_timeout = 5000')
-            yield db
-        finally:
-            await db.close()
+        loop = asyncio.get_running_loop()
+        async with self._get_lock(loop):
+            db = await self._ensure_connection(loop)
+            try:
+                yield db
+            except Exception:
+                if db.in_transaction:
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
+                raise
 
     async def initialize(self):
         async with self.get_connection() as db:

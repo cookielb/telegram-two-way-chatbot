@@ -189,7 +189,6 @@ VERIFICATION_ENABLED=true
 AUTO_UNBLOCK_ENABLED=false
 
 AI_CONFIDENCE_THRESHOLD=70
-AI_REVIEW_THRESHOLD=40
 AI_NEW_USER_REVIEW_THRESHOLD=25
 NEW_USER_STRICT_MESSAGES=3
 AI_TIMEOUT_SECONDS=40
@@ -226,7 +225,6 @@ docker compose up -d --force-recreate
 | --- | --- | --- |
 | ENABLE_AI_FILTER | true | 开关内容审查；关闭时本地广告预检也跳过 |
 | AI_CONFIDENCE_THRESHOLD | 70 | AI 判为垃圾内容且达到此风险分时拦截，业务保护规则可能转人工审核 |
-| AI_REVIEW_THRESHOLD | 40 | 普通审核风险阈值；当前阶段性模式主要使用下面的新用户阈值 |
 | AI_NEW_USER_REVIEW_THRESHOLD | 25 | 阶段性 AI 审核的人工复核阈值 |
 | NEW_USER_STRICT_MESSAGES | 3 | 本轮需要累计自动审核通过的消息数；0 表示不调用阶段性 AI 审核 |
 | AI_TIMEOUT_SECONDS | 20 | 每次内容审核请求超时，示例建议设为 40 秒 |

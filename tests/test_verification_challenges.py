@@ -24,6 +24,7 @@ def verification(monkeypatch):
     spec.loader.exec_module(module)
 
     module.pending_verifications.clear()
+    monkeypatch.setattr(module.store, "record_verification", AsyncMock())
     yield module
     module.pending_verifications.clear()
 
@@ -114,4 +115,6 @@ async def test_keyboard_uses_option_index_and_current_challenge_id(
 
     assert len(callback_data.encode()) <= 64
     assert result[0] is True
-    update_verification.assert_awaited_once_with(42, is_verified=True)
+    update_verification.assert_awaited_once_with(
+        42, is_verified=True, method="challenge_unknown"
+    )

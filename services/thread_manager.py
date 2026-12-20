@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,6 +13,34 @@ from database import models as db
 
 
 logger = logging.getLogger(__name__)
+_TOPIC_VERIFY_TTL_SECONDS = 120.0
+_verified_threads: dict[tuple[int, int], float] = {}
+
+
+def invalidate_thread_cache(thread_id: int | None = None, chat_id: int | None = None) -> None:
+    if thread_id is None:
+        _verified_threads.clear()
+        return
+    target_chat = config.FORUM_GROUP_ID if chat_id is None else chat_id
+    _verified_threads.pop((target_chat, thread_id), None)
+
+
+def _mark_thread_verified(thread_id: int, chat_id: int | None = None) -> None:
+    target_chat = config.FORUM_GROUP_ID if chat_id is None else chat_id
+    if len(_verified_threads) >= 2000:
+        _verified_threads.clear()
+    _verified_threads[(target_chat, thread_id)] = time.monotonic()
+
+
+def _is_thread_recently_verified(thread_id: int, chat_id: int | None = None) -> bool:
+    target_chat = config.FORUM_GROUP_ID if chat_id is None else chat_id
+    verified_at = _verified_threads.get((target_chat, thread_id))
+    if verified_at is None:
+        return False
+    if time.monotonic() - verified_at < _TOPIC_VERIFY_TTL_SECONDS:
+        return True
+    _verified_threads.pop((target_chat, thread_id), None)
+    return False
 
 
 class TopicDeletedError(Exception):
@@ -53,19 +82,24 @@ async def get_or_create_thread(
 
     if user_data and user_data.get('thread_id'):
         existing_thread = user_data['thread_id']
+        if _is_thread_recently_verified(existing_thread):
+            return existing_thread, False
         # Validate the destination before sending: stale topic ids must never
         # be silently routed to the General topic. This also reopens a closed topic.
         try:
             await context.bot.reopen_forum_topic(
                 chat_id=config.FORUM_GROUP_ID, message_thread_id=existing_thread)
+            _mark_thread_verified(existing_thread)
             return existing_thread, False
         except BadRequest as error:
             reason = str(error).lower()
             if 'not modified' in reason or 'not_modified' in reason:
+                _mark_thread_verified(existing_thread)
                 return existing_thread, False
             if any(word in reason for word in ('thread not found', 'topic not found',
                                                'thread is invalid', 'thread_id_invalid',
                                                'topic_id_invalid', 'topic_deleted')):
+                invalidate_thread_cache(existing_thread)
                 raise TopicDeletedError(existing_thread) from error
             else:
                 logger.warning('无法确认话题 %s 状态，停止发送: %s', existing_thread, reason)
@@ -116,6 +150,7 @@ async def get_or_create_thread(
                 logger.exception("关闭未落库的话题 %s 失败", thread_id)
         return None, False
 
+    _mark_thread_verified(thread_id)
     try:
         await send_user_info_card(update, context, thread_id)
     except Exception:

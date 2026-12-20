@@ -5,7 +5,7 @@ from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from database import models as db
 from services.verification import create_verification, is_verification_pending, get_pending_verification_message
-from services.thread_manager import get_or_create_thread, TopicDeletedError
+from services.thread_manager import get_or_create_thread, invalidate_thread_cache, TopicDeletedError
 from services.gemini_service import gemini_service
 from services.media_group_buffer import (
     enqueue_message,
@@ -122,7 +122,7 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
         from services.blacklist import start_unblock_process
         response, keyboard = await start_unblock_process(user.id)
         if response and keyboard:
-            await message.reply_text(response, reply_markup=keyboard, parse_mode="Markdown")
+            await message.reply_text(response, reply_markup=keyboard)
         elif response:
             await message.reply_text(response)
         return
@@ -298,6 +298,7 @@ async def _forward_verified_messages(
             break
         except BadRequest as error:
             if attempt == 0 and _is_closed_thread_error(error):
+                invalidate_thread_cache(thread_id)
                 try:
                     await context.bot.reopen_forum_topic(
                         chat_id=config.FORUM_GROUP_ID,
@@ -318,6 +319,7 @@ async def _forward_verified_messages(
                     return False
                 continue
             if _is_missing_thread_error(error):
+                invalidate_thread_cache(thread_id)
                 await handle_invalid_thread(update, context, user_id, pending_updates=updates)
                 return False
             else:
