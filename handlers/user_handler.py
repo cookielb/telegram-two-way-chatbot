@@ -4,7 +4,12 @@ from telegram import ReplyParameters, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from database import models as db
-from services.verification import create_verification, is_verification_pending, get_pending_verification_message
+from services.verification import (
+    create_verification,
+    is_verification_pending,
+    get_pending_verification_message,
+    get_verification_cooldown_remaining,
+)
 from services.thread_manager import get_or_create_thread, invalidate_thread_cache, TopicDeletedError
 from services.gemini_service import gemini_service
 from services.media_group_buffer import (
@@ -110,21 +115,9 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    is_blocked, is_permanent = await db.is_blacklisted(user.id)
+    is_blocked, _ = await db.is_blacklisted(user.id)
     if is_blocked:
-        if is_permanent:
-            await message.reply_text("你已被永久封禁，如有疑问请联系管理员。")
-            return
-        if not config.AUTO_UNBLOCK_ENABLED:
-            await message.reply_text("自动解封功能已禁用。请联系管理员进行申诉。")
-            return
-
-        from services.blacklist import start_unblock_process
-        response, keyboard = await start_unblock_process(user.id)
-        if response and keyboard:
-            await message.reply_text(response, reply_markup=keyboard)
-        elif response:
-            await message.reply_text(response)
+        await message.reply_text("你已被封禁，如有疑问请联系管理员。")
         return
 
     user_data = await db.get_user(user.id)
@@ -153,6 +146,14 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
         )
 
     if not user_data.get("is_verified"):
+        if config.VERIFICATION_ENABLED:
+            cooldown = get_verification_cooldown_remaining(user.id)
+            if cooldown > 0:
+                minutes = max(1, (cooldown + 59) // 60)
+                await message.reply_text(
+                    f"验证失败次数过多，请等待约 {minutes} 分钟后再重新发送消息。"
+                )
+                return
         from services.moderation import check_batch
         if not await check_batch(updates, context, user.id, precheck=True):
             return

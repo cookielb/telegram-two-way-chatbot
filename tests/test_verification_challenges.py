@@ -24,9 +24,11 @@ def verification(monkeypatch):
     spec.loader.exec_module(module)
 
     module.pending_verifications.clear()
+    module.verification_cooldowns.clear()
     monkeypatch.setattr(module.store, "record_verification", AsyncMock())
     yield module
     module.pending_verifications.clear()
+    module.verification_cooldowns.clear()
 
 
 @pytest.mark.asyncio

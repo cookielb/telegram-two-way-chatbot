@@ -98,7 +98,9 @@ async def show_audit(update, context):
     else:
         lines.append('题目来源：未知（更新前的记录无法追溯）')
     reviewed_count = await store.passed_message_count(user_id)
+    blocked_count = await store.blocked_message_count(user_id)
     lines.append(f"本轮 AI 审核通过条数：{reviewed_count}/{config.NEW_USER_STRICT_MESSAGES}")
+    lines.append(f"本轮明确拦截次数：{blocked_count}/{config.AUTO_BLOCK_STRIKES or '未启用自动封禁'}")
     for event in events:
         lines.append(f"\n{event['created_at']} 消息 {event['message_id']}\n"
                      f"{event['stage']} / {event['status']} / {event.get('risk_score')}\n"

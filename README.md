@@ -186,11 +186,11 @@ GEMINI_BASE_URL= （留空即可）
 
 ENABLE_AI_FILTER=true
 VERIFICATION_ENABLED=true
-AUTO_UNBLOCK_ENABLED=false
 
 AI_CONFIDENCE_THRESHOLD=70
 AI_NEW_USER_REVIEW_THRESHOLD=25
 NEW_USER_STRICT_MESSAGES=3
+AUTO_BLOCK_STRIKES=3
 AI_TIMEOUT_SECONDS=40
 AI_RETRY_ATTEMPTS=2
 AI_ALERT_INTERVAL_SECONDS=3600
@@ -227,15 +227,15 @@ docker compose up -d --force-recreate
 | AI_CONFIDENCE_THRESHOLD | 70 | AI 判为垃圾内容且达到此风险分时拦截，业务保护规则可能转人工审核 |
 | AI_NEW_USER_REVIEW_THRESHOLD | 25 | 阶段性 AI 审核的人工复核阈值 |
 | NEW_USER_STRICT_MESSAGES | 3 | 本轮需要累计自动审核通过的消息数；0 表示不调用阶段性 AI 审核 |
+| AUTO_BLOCK_STRIKES | 3 | 本轮累计明确拦截（blocked）达到此次数时自动永久拉黑；0 表示关闭自动拉黑 |
 | AI_TIMEOUT_SECONDS | 20 | 每次内容审核请求超时，示例建议设为 40 秒 |
 | AI_RETRY_ATTEMPTS | 2 | 最大尝试次数，含首次；密钥、限额、模型错误提前结束重试 |
 | AI_ALERT_INTERVAL_SECONDS | 3600 | 同一管理员 AI 异常通知间隔，秒；重启后计时重新开始 |
 | VERIFICATION_ENABLED | true | 新用户人机验证开关；删除话题触发的重新验证走专用流程 |
-| AUTO_UNBLOCK_ENABLED | true | 是否允许答题自助解封；本版配置示例建议 false |
 | MAX_MESSAGES_PER_MINUTE | 30 | 每用户普通消息限流值，编辑使用独立预算 |
 | MAX_WORKERS | 5 | 消息处理并发上限 |
 
-阈值需满足：0 ≤ 新用户审核阈值 ≤ 普通审核阈值 < 拦截阈值 ≤ 100。
+阈值需满足：0 ≤ 待审核阈值 < 拦截阈值 ≤ 100。
 
 ## 常用命令
 
@@ -297,7 +297,6 @@ docker compose run --rm --no-deps tg-bot python -m pytest -q
 - 图片等内容审核可能发送至配置的 AI 服务；数据库保存用户信息、内容和审核记录，请妥善保护。
 - 保存媒体使用 Telegram file_id，未下载独立备份；部分测验、游戏、故事无法完整恢复。
 - 发送结果不确定的审核记录不自动重复发送，需管理员核对。
-- QUEUE_TIMEOUT 当前仍未接入队列超时控制。
 - VPS 合租业务背景写在 services/moderation_rules.py；其他业务场景需修改该文件并重新构建。
 
 ## 发布和许可证

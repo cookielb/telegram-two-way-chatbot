@@ -152,6 +152,8 @@ async def _process_verification_callback(
         return
 
     if is_banned:
+        context.user_data.pop("pending_updates", None)
+        context.user_data.pop("pending_update", None)
         await query.edit_message_text(text=message, reply_markup=None)
         return
 
@@ -1033,14 +1035,10 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await _refresh_usercard_keyboard(query, user_id_to_exempt)
 
     elif data.startswith("unblock:"):
-        from services.blacklist import verify_unblock_answer
-        try:
-            _, challenge_id, index = data.split(':')
-            message, success = await verify_unblock_answer(user_id, challenge_id, int(index))
-        except ValueError:
-            return
-        
-        await query.edit_message_text(text=message, reply_markup=None)
+        await query.edit_message_text(
+            text="自助解封功能已停用，如有疑问请联系管理员。",
+            reply_markup=None,
+        )
         
     elif data.startswith("admin_unblock_"):
         from services import blacklist
