@@ -246,11 +246,6 @@ class DatabaseManager:
         ''')
         default_settings = [
             ('bot_version', '1.0.0', '机器人当前版本'),
-            ('welcome_message', '欢迎使用本机器人！', '新用户收到的欢迎消息'),
-            ('verification_enabled', '1', '是否启用新用户验证 (1=是, 0=否)'),
-            ('ai_filter_enabled', '1', '是否启用AI垃圾消息过滤 (1=是, 0=否)'),
-            ('max_message_length', '4096', '允许接收的最大消息长度'),
-            ('queue_max_size', '1000', '内部消息处理队列的最大容量'),
             ('ai_provider', 'gemini', '当前使用的AI提供商 (gemini, openai)'),
             
             ('gemini_model_filter', 'gemini-2.5-flash', 'Gemini 内容审查模型'),
@@ -373,7 +368,13 @@ class DatabaseManager:
             await db.execute('INSERT OR IGNORE INTO settings (key, value, description) VALUES (?, ?, ?)', ('openai_model_verification', 'gpt-4.1-mini', 'OpenAI 验证码生成模型'))
             await db.execute('INSERT OR IGNORE INTO settings (key, value, description) VALUES (?, ?, ?)', ('openai_model_autoreply', 'gpt-4.1', 'OpenAI 自动回复模型'))
 
-            await db.execute("DELETE FROM settings WHERE key IN ('openai_model', 'gemini_model')")
+            await db.execute(
+                "DELETE FROM settings WHERE key IN ("
+                "'openai_model', 'gemini_model', "
+                "'welcome_message', 'verification_enabled', 'ai_filter_enabled', "
+                "'max_message_length', 'queue_max_size'"
+                ")"
+            )
 
             logging.info("数据库迁移：成功添加细分AI设置。")
         except Exception as e:

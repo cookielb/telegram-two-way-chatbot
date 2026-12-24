@@ -304,7 +304,7 @@ async def is_blacklisted(user_id: int):
                 return True, bool(row[0])
             return False, False
 
-async def add_to_blacklist(user_id: int, reason: str, blocked_by: int, permanent: bool = False):
+async def add_to_blacklist(user_id: int, reason: str, blocked_by: int, permanent: bool = True):
     async with db_manager.get_connection() as db:
         await db.execute(
             'INSERT OR IGNORE INTO users (user_id, first_name) VALUES (?, ?)',
@@ -317,13 +317,16 @@ async def add_to_blacklist(user_id: int, reason: str, blocked_by: int, permanent
         await db.execute('''
             INSERT OR REPLACE INTO blacklist (user_id, reason, blocked_by, permanent)
             VALUES (?, ?, ?, ?)
-        ''', (user_id, reason, blocked_by, 1 if permanent else 0))
+        ''', (user_id, reason, blocked_by or 0, 1 if permanent else 0))
         await db.commit()
 
 async def remove_from_blacklist(user_id: int):
     async with db_manager.get_connection() as db:
         await db.execute(
-            'UPDATE users SET is_blacklisted = 0 WHERE user_id = ?',
+            '''UPDATE users
+               SET is_blacklisted = 0,
+                   ai_review_reset_id = (SELECT COALESCE(MAX(id), 0) FROM moderation_events)
+               WHERE user_id = ?''',
             (user_id,)
         )
         await db.execute('DELETE FROM blacklist WHERE user_id = ?', (user_id,))
@@ -566,6 +569,12 @@ async def add_exemption(user_id: int, is_permanent: bool, exempted_by: int, reas
         await db.execute(
             'INSERT OR IGNORE INTO users (user_id, first_name) VALUES (?, ?)',
             (user_id, f"User_{user_id}")
+        )
+        await db.execute(
+            '''UPDATE users
+               SET ai_review_reset_id = (SELECT COALESCE(MAX(id), 0) FROM moderation_events)
+               WHERE user_id = ?''',
+            (user_id,),
         )
         await db.execute('''
             INSERT OR REPLACE INTO exemptions 

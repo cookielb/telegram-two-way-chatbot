@@ -32,6 +32,7 @@ def _load_user_handler(monkeypatch):
         create_verification=AsyncMock(),
         is_verification_pending=lambda user_id: (False, False),
         get_pending_verification_message=lambda user_id: None,
+        get_verification_cooldown_remaining=lambda user_id: 0,
     )
     _stub_module(
         monkeypatch,

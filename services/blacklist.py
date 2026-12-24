@@ -1,121 +1,17 @@
-import secrets
-import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.helpers import escape_markdown
 from database import models as db
-from services.gemini_service import gemini_service
-from config import config
 
-pending_unblocks = {}
 
-async def block_user(user_id: int, reason: str, admin_id: int, permanent: bool = False):
+async def block_user(user_id: int, reason: str, admin_id: int, permanent: bool = True):
     await db.add_to_blacklist(user_id, reason, admin_id, permanent)
     return f"用户 {user_id} 已被管理员{'永久' if permanent else ''}拉黑。\n原因: {reason}"
+
 
 async def unblock_user(user_id: int):
     await db.remove_from_blacklist(user_id)
     await db.set_user_blacklist_strikes(user_id, 0)
     return f"用户 {user_id} 已被管理员解封。"
 
-def is_unblock_pending(user_id: int) -> tuple[bool, bool]:
-    if user_id not in pending_unblocks:
-        return False, True
-    
-    session = pending_unblocks[user_id]
-    is_expired = time.time() - session['created_at'] > config.VERIFICATION_TIMEOUT
-    
-    if is_expired:
-        del pending_unblocks[user_id]
-        return False, True
-    
-    return True, False
-
-def get_pending_unblock_message(user_id: int):
-    if user_id not in pending_unblocks:
-        return None
-    
-    session = pending_unblocks[user_id]
-    
-    if time.time() - session['created_at'] > config.VERIFICATION_TIMEOUT:
-        del pending_unblocks[user_id]
-        return None
-    
-    question = session['question']
-    options = session['options']
-    
-    session = pending_unblocks[user_id]
-    keyboard = [
-        [InlineKeyboardButton(option, callback_data=f"unblock:{session['challenge_id']}:{index}") for index, option in enumerate(options)]
-    ]
-    
-    return question, InlineKeyboardMarkup(keyboard)
-
-async def start_unblock_process(user_id: int):
-    is_blocked, is_permanent = await db.is_blacklisted(user_id)
-    
-    if is_permanent:
-        return "您已被管理员永久封禁，无法通过申诉解封。", None
-
-    has_pending, is_expired = is_unblock_pending(user_id)
-    
-    if has_pending and not is_expired:
-        unblock_data = get_pending_unblock_message(user_id)
-        if unblock_data:
-            question, keyboard = unblock_data
-            return (
-                "您还有未完成的解封验证，请先完成验证后再发送消息。\n\n"
-                f"您已被暂时封禁。\n\n"
-                f"如果您认为这是误操作，请回答以下问题以自动解封：\n\n{question}"
-            ), keyboard
-    
-    challenge = await gemini_service.generate_unblock_question()
-    question = challenge['question']
-    correct_answer = challenge['correct_answer']
-    options = challenge['options']
-    
-    session = pending_unblocks[user_id] = {
-        'challenge_id': secrets.token_urlsafe(6),
-        'answer': correct_answer,
-        'question': question,
-        'options': options,
-        'created_at': time.time()
-    }
-    
-    keyboard = [
-        [InlineKeyboardButton(option, callback_data=f"unblock:{session['challenge_id']}:{index}") for index, option in enumerate(options)]
-    ]
-    
-    return (
-        "您已被暂时封禁。\n\n"
-        f"如果您认为这是误操作，请回答以下问题以自动解封：\n\n{question}"
-    ), InlineKeyboardMarkup(keyboard)
-
-async def verify_unblock_answer(user_id: int, challenge_id: str, option_index: int):
-    if user_id not in pending_unblocks:
-        return "解封会话已过期或不存在。", False
-
-    session = pending_unblocks[user_id]
-    
-    if time.time() - session['created_at'] > config.VERIFICATION_TIMEOUT:
-        del pending_unblocks[user_id]
-        return "解封超时，请重新发送消息以获取新问题。", False
-
-    if challenge_id != session['challenge_id'] or not 0 <= option_index < len(session['options']):
-        return "该解封题或选项已失效。", False
-    is_blocked, permanent = await db.is_blacklisted(user_id)
-    if permanent or not is_blocked or not config.AUTO_UNBLOCK_ENABLED:
-        pending_unblocks.pop(user_id, None)
-        return "当前无法通过该按钮解封，请联系管理员。", False
-    user_answer = session['options'][option_index]
-    if user_answer == session['answer']:
-        del pending_unblocks[user_id]
-        await db.remove_from_blacklist(user_id)
-        await db.set_user_blacklist_strikes(user_id, 0)
-        return "解封成功！您现在可以正常发送消息了。", True
-    else:
-        del pending_unblocks[user_id]
-        await db.add_to_blacklist(user_id, reason="解封验证失败", blocked_by=config.BOT_ID, permanent=True)
-        return "答案错误，解封失败。您已被永久封禁。", False
 
 def _safe_text_for_markdown(text: str) -> str:
     if not text:

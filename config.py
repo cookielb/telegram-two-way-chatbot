@@ -24,14 +24,13 @@ class Config:
     AI_RETRY_ATTEMPTS = int(os.getenv('AI_RETRY_ATTEMPTS', '2'))
     AI_ALERT_INTERVAL_SECONDS = int(os.getenv('AI_ALERT_INTERVAL_SECONDS', '3600'))
     NEW_USER_STRICT_MESSAGES = int(os.getenv('NEW_USER_STRICT_MESSAGES', '3'))
+    AUTO_BLOCK_STRIKES = int(os.getenv('AUTO_BLOCK_STRIKES', '3'))
 
     VERIFICATION_ENABLED = os.getenv('VERIFICATION_ENABLED', 'true').lower() == 'true'
-    AUTO_UNBLOCK_ENABLED = os.getenv('AUTO_UNBLOCK_ENABLED', 'true').lower() == 'true'
     
     DATABASE_PATH = os.getenv('DATABASE_PATH', './data/bot.db')
     
     MAX_WORKERS = int(os.getenv('MAX_WORKERS', '5'))
-    QUEUE_TIMEOUT = int(os.getenv('QUEUE_TIMEOUT', '30'))
     
     VERIFICATION_TIMEOUT = int(os.getenv('VERIFICATION_TIMEOUT', '300'))
     MAX_VERIFICATION_ATTEMPTS = int(os.getenv('MAX_VERIFICATION_ATTEMPTS', '3'))
@@ -46,8 +45,8 @@ class Config:
             raise ValueError("AI 重试次数应为 1～3，超时必须大于 0")
         if cls.AI_ALERT_INTERVAL_SECONDS <= 0:
             raise ValueError('AI 异常通知间隔必须大于 0')
-        if cls.NEW_USER_STRICT_MESSAGES < 0 or cls.MAX_MESSAGES_PER_MINUTE <= 0:
-            raise ValueError("新用户严格审查条数不得为负，速率限制必须大于 0")
+        if cls.NEW_USER_STRICT_MESSAGES < 0 or cls.AUTO_BLOCK_STRIKES < 0 or cls.MAX_MESSAGES_PER_MINUTE <= 0:
+            raise ValueError("新用户严格审查条数与自动封禁次数不得为负，速率限制必须大于 0")
         if not cls.BOT_TOKEN:
             raise ValueError("BOT_TOKEN未设置")
         if not cls.FORUM_GROUP_ID or not cls.ADMIN_IDS:

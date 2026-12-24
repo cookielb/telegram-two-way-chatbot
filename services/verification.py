@@ -9,6 +9,19 @@ from config import config
 from services.gemini_service import gemini_service
 
 pending_verifications = {}
+verification_cooldowns = {}
+VERIFICATION_COOLDOWN_SECONDS = 600
+
+
+def get_verification_cooldown_remaining(user_id: int) -> int:
+    until = verification_cooldowns.get(user_id)
+    if until is None:
+        return 0
+    remaining = int(until - time.time())
+    if remaining <= 0:
+        verification_cooldowns.pop(user_id, None)
+        return 0
+    return remaining
 
 
 def _build_verification(challenge, attempts: int = 0):
@@ -77,6 +90,7 @@ async def verify_answer(user_id: int, challenge_id: str, option_index: int):
     
     if answer == verification['answer']:
         del pending_verifications[user_id]
+        verification_cooldowns.pop(user_id, None)
         method = {'ai': 'challenge_ai', 'local': 'challenge_local'}.get(verification['source'], 'challenge_unknown')
         await db.update_user_verification(user_id, is_verified=True, method=method)
         await store.record_verification(user_id, verification, 'passed')
@@ -84,11 +98,11 @@ async def verify_answer(user_id: int, challenge_id: str, option_index: int):
     
     if verification['attempts'] >= config.MAX_VERIFICATION_ATTEMPTS:
         del pending_verifications[user_id]
-        
-        await db.add_to_blacklist(user_id, reason="人机验证失败次数过多", blocked_by=config.BOT_ID)
+        verification_cooldowns[user_id] = time.time() + VERIFICATION_COOLDOWN_SECONDS
+        await store.record_verification(user_id, verification, 'cooldown')
+        minutes = max(1, (VERIFICATION_COOLDOWN_SECONDS + 59) // 60)
         message = (
-            "验证失败次数过多，您已被暂时封禁。\n\n"
-            "如果您是认为误封，请重新发送消息并进行验证解除限制。"
+            f"验证失败次数过多，请等待 {minutes} 分钟后重新发送消息再试。"
         )
         return False, message, True, None, False
     
