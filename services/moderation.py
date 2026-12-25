@@ -4,7 +4,7 @@ import logging
 from config import config
 from database import models as db
 from database import moderation_store as store
-from services.gemini_service import gemini_service
+from services.ai_service import ai_service
 from services.ai_alerts import notify_ai_failure, classify_error
 from services.moderation_rules import (
     format_moderation_context,
@@ -104,7 +104,7 @@ async def assess(
             return {'status': 'review', 'is_spam': False, 'category': 'uncertain',
                     'reason': '该媒体内容尚无法完整自动审查，需要人工审核'}
         call_kwargs = {"context_summary": _context_summary} if _context_summary else {}
-        verdict = await gemini_service.analyze_message(message, image_bytes, **call_kwargs)
+        verdict = await ai_service.analyze_message(message, image_bytes, **call_kwargs)
         # Never allow a user with recent blocked messages in the same session
         # to silently slip a follow-up message (e.g. bare contact info) past review.
         if _blocked_count > 0 and verdict.get('status') == 'passed':
@@ -212,7 +212,6 @@ async def check_batch(updates, context, user_id, *, operation='new', precheck=Fa
                 user_data = getattr(context, "user_data", None)
                 if isinstance(user_data, dict):
                     user_data.pop("pending_updates", None)
-                    user_data.pop("pending_update", None)
                 try:
                     await messages[0].reply_text(
                         "您的消息多次违反规则被拦截，账号已被封禁。\n\n如有疑问请联系管理员。"

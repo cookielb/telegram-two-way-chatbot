@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from .db_manager import db_manager
 from config import config
 
@@ -57,13 +57,6 @@ async def update_user_thread_id(user_id: int, thread_id: int):
         )
         await db.commit()
 
-async def clear_user_thread_id(user_id: int):
-    """Clear a deleted Telegram topic without forcing a new human verification."""
-    async with db_manager.get_connection() as db:
-        await db.execute('UPDATE users SET thread_id = NULL WHERE user_id = ?', (user_id,))
-        await db.commit()
-
-
 async def get_user_by_thread_id(thread_id: int):
     async with db_manager.get_connection() as db:
         async with db.execute(
@@ -74,15 +67,6 @@ async def get_user_by_thread_id(thread_id: int):
             if row:
                 return dict(zip([col[0] for col in cursor.description], row))
             return None
-
-async def save_message(user_id: int, message_id: int, content: str, direction: str, media_type: str = None, media_file_id: str = None):
-    async with db_manager.get_connection() as db:
-        await db.execute('''
-            INSERT INTO messages
-            (user_id, message_id, content, direction, media_type, media_file_id)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (user_id, message_id, content, direction, media_type, media_file_id))
-        await db.commit()
 
 
 _MESSAGE_MAPPING_FIELDS = (
@@ -214,16 +198,6 @@ async def get_message_mapping_by_admin_endpoint(chat_id: int, message_id: int):
         )
 
 
-async def delete_message_mappings_for_user(user_id: int) -> int:
-    async with db_manager.get_connection() as db:
-        cursor = await db.execute(
-            'DELETE FROM message_mappings WHERE user_id = ?',
-            (user_id,)
-        )
-        await db.commit()
-        return cursor.rowcount
-
-
 async def mark_admin_replied(user_id: int, thread_id: int):
     """Trust only the conversation to which the reply was delivered."""
     async with db_manager.get_connection() as db:
@@ -311,7 +285,7 @@ async def add_to_blacklist(user_id: int, reason: str, blocked_by: int, permanent
             (user_id, f"User_{user_id}")
         )
         await db.execute(
-            'UPDATE users SET is_blacklisted = 1, blacklist_strikes = blacklist_strikes + 1 WHERE user_id = ?',
+            'UPDATE users SET blacklist_strikes = blacklist_strikes + 1 WHERE user_id = ?',
             (user_id,)
         )
         await db.execute('''
@@ -324,27 +298,12 @@ async def remove_from_blacklist(user_id: int):
     async with db_manager.get_connection() as db:
         await db.execute(
             '''UPDATE users
-               SET is_blacklisted = 0,
-                   ai_review_reset_id = (SELECT COALESCE(MAX(id), 0) FROM moderation_events)
+               SET ai_review_reset_id = (SELECT COALESCE(MAX(id), 0) FROM moderation_events)
                WHERE user_id = ?''',
             (user_id,)
         )
         await db.execute('DELETE FROM blacklist WHERE user_id = ?', (user_id,))
         await db.commit()
-
-async def get_blacklist():
-    async with db_manager.get_connection() as db:
-        async with db.execute('''
-            SELECT b.user_id, u.first_name, u.username, b.reason, b.blocked_at
-            FROM blacklist b
-            LEFT JOIN users u ON b.user_id = u.user_id
-            ORDER BY b.blocked_at DESC
-        ''') as cursor:
-            rows = await cursor.fetchall()
-            if not rows:
-                return []
-            cols = [description[0] for description in cursor.description]
-            return [dict(zip(cols, row)) for row in rows]
 
 async def get_blacklist_paginated(limit: int = 5, offset: int = 0):
     async with db_manager.get_connection() as db:
@@ -394,12 +353,6 @@ async def get_blocked_users_count() -> int:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
-async def get_user_spam_count(user_id: int) -> int:
-    async with db_manager.get_connection() as db:
-        async with db.execute('SELECT COUNT(*) FROM filtered_messages WHERE user_id = ?', (user_id,)) as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else 0
-
 async def get_all_users_paginated(limit: int = 5, offset: int = 0):
     async with db_manager.get_connection() as db:
         async with db.execute('''
@@ -407,9 +360,10 @@ async def get_all_users_paginated(limit: int = 5, offset: int = 0):
                 u.user_id,
                 u.first_name,
                 u.username,
-                u.is_blacklisted,
+                CASE WHEN b.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_blacklisted,
                 COALESCE(spam_count.count, 0) as spam_count
             FROM users u
+            LEFT JOIN blacklist b ON u.user_id = b.user_id
             LEFT JOIN (
                 SELECT user_id, COUNT(*) as count
                 FROM filtered_messages
@@ -423,37 +377,6 @@ async def get_all_users_paginated(limit: int = 5, offset: int = 0):
                 return []
             cols = [description[0] for description in cursor.description]
             return [dict(zip(cols, row)) for row in rows]
-
-async def get_blacklist_user_details(user_id: int):
-    async with db_manager.get_connection() as db:
-        async with db.execute('''
-            SELECT 
-                b.user_id,
-                u.first_name,
-                u.username,
-                u.last_name,
-                u.language_code,
-                u.is_blacklisted,
-                u.blacklist_strikes,
-                b.reason,
-                b.blocked_by,
-                b.blocked_at,
-                b.permanent,
-                COALESCE(spam_count.count, 0) as spam_count
-            FROM blacklist b
-            LEFT JOIN users u ON b.user_id = u.user_id
-            LEFT JOIN (
-                SELECT user_id, COUNT(*) as count
-                FROM filtered_messages
-                GROUP BY user_id
-            ) spam_count ON b.user_id = spam_count.user_id
-            WHERE b.user_id = ?
-        ''', (user_id,)) as cursor:
-            row = await cursor.fetchone()
-            if row:
-                cols = [description[0] for description in cursor.description]
-                return dict(zip(cols, row))
-            return None
 
 async def add_knowledge_entry(title: str, content: str):
     async with db_manager.get_connection() as db:
@@ -600,21 +523,6 @@ async def get_exemption(user_id: int):
                 cols = [description[0] for description in cursor.description]
                 return dict(zip(cols, row))
             return None
-
-async def get_all_exemptions():
-    async with db_manager.get_connection() as db:
-        async with db.execute('''
-            SELECT e.user_id, u.first_name, u.username, e.is_permanent, e.expires_at, 
-                   e.exempted_by, e.reason, e.created_at
-            FROM exemptions e
-            LEFT JOIN users u ON e.user_id = u.user_id
-            ORDER BY e.created_at DESC
-        ''') as cursor:
-            rows = await cursor.fetchall()
-            if not rows:
-                return []
-            cols = [description[0] for description in cursor.description]
-            return [dict(zip(cols, row)) for row in rows]
 
 async def get_exemptions_paginated(limit: int = 5, offset: int = 0):
     async with db_manager.get_connection() as db:

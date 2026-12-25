@@ -96,7 +96,7 @@ async def test_split_ad_contact_after_prior_block_receives_context_and_cannot_au
 
     # First two messages are high-confidence blocked ads.
     monkeypatch.setattr(
-        moderation.gemini_service,
+        moderation.ai_service,
         "analyze_message",
         AsyncMock(
             return_value={
@@ -136,7 +136,7 @@ async def test_split_ad_contact_after_prior_block_receives_context_and_cannot_au
             "reason": "仅包含账号",
         }
 
-    monkeypatch.setattr(moderation.gemini_service, "analyze_message", lenient_ai)
+    monkeypatch.setattr(moderation.ai_service, "analyze_message", lenient_ai)
     monkeypatch.setattr(
         "services.moderation_review.notify_review",
         AsyncMock(),
@@ -189,7 +189,7 @@ async def test_three_blocked_strikes_auto_ban_permanently_and_unblock_resets_str
     )
 
     monkeypatch.setattr(
-        moderation.gemini_service,
+        moderation.ai_service,
         "analyze_message",
         AsyncMock(
             return_value={
@@ -245,7 +245,7 @@ async def test_verification_max_attempts_sets_cooldown_without_blacklisting(monk
     monkeypatch.setattr(config, "MAX_VERIFICATION_ATTEMPTS", 2)
     monkeypatch.setattr(verification.store, "record_verification", AsyncMock())
     monkeypatch.setattr(
-        verification.gemini_service,
+        verification.ai_service,
         "generate_verification_challenge",
         AsyncMock(
             return_value={

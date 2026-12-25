@@ -105,8 +105,6 @@ def _load_handler_registration(monkeypatch):
             "help_command",
             "block",
             "unblock",
-            "blacklist",
-            "stats",
             "getid",
             "autoreply",
             "panel",
@@ -122,7 +120,7 @@ def _load_handler_registration(monkeypatch):
     admin_module = _stub_module(
         monkeypatch,
         "handlers.admin_handler",
-        ["handle_admin_edit", "handle_admin_reply", "view_filtered"],
+        ["handle_admin_edit", "handle_admin_reply"],
     )
     handlers_module = importlib.import_module("handlers")
     return handlers_module, user_module, admin_module, command_module

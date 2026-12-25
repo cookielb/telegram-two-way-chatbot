@@ -55,7 +55,7 @@ async def _drain_tasks(application):
 
 
 @pytest.mark.asyncio
-async def test_collect_media_group_flushes_once_with_sorted_unique_updates(monkeypatch):
+async def test_enqueue_album_flushes_once_with_sorted_unique_updates(monkeypatch):
     monkeypatch.setattr(media_group_buffer, "_SETTLE_SECONDS", 0)
     application = TaskRecordingApplication()
     context = SimpleNamespace(bot_data={}, application=application)
@@ -66,7 +66,7 @@ async def test_collect_media_group_flushes_once_with_sorted_unique_updates(monke
     update_2 = _album_update(2)
 
     for update in (update_3, update_1, replacement_1, update_2):
-        await media_group_buffer.collect_media_group(
+        await media_group_buffer.enqueue_message(
             update,
             context,
             scope="user",

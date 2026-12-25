@@ -242,13 +242,12 @@ docker compose up -d --force-recreate
 | 命令 | 用途 |
 | --- | --- |
 | /start、/help、/getid | 启动、帮助、查询 ID |
-| /panel | 管理面板和 AI 服务、模型设置 |
+| /panel | 管理面板（黑名单、用户列表、被过滤消息、自动回复、AI 服务与模型设置） |
 | /review [上一页最后编号] | 待审核及可处理记录；按按钮预览、放行、确认广告或拉黑 |
 | /audit <用户ID> | 最近审核记录、题目来源和本轮计数；可在用户话题内直接 /audit |
 | /block、/unblock <用户ID> | 拉黑和解封；/block 支持在对应话题直接使用 |
-| /blacklist、/stats、/view_filtered | 黑名单、统计、被过滤消息 |
 | /exempt | 管理内容审查豁免 |
-| /autoreply | 自动回复及知识库管理 |
+| /autoreply | 自动回复及知识库管理（面板统一复用 /panel，保留 on/off/add/edit/delete/list 子命令） |
 
 管理命令受 ADMIN_IDS 限制。豁免会绕过内容审查，请按需设置。
 

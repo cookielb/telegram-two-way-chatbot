@@ -123,21 +123,42 @@ async def enqueue_message(
     return True
 
 
-async def collect_media_group(
-    update: Update,
+def get_pending_batches(context: ContextTypes.DEFAULT_TYPE) -> list[list[Update]]:
+    pending = context.user_data.get("pending_updates")
+    if not pending:
+        return []
+    if isinstance(pending[0], (list, tuple)):
+        batches = [list(batch) for batch in pending]
+    else:
+        batches = [list(pending)]
+    context.user_data["pending_updates"] = batches
+    return batches
+
+
+async def forward_pending_batches(
     context: ContextTypes.DEFAULT_TYPE,
-    scope: str,
-    callback: Callable[
-        [list[Update], ContextTypes.DEFAULT_TYPE],
-        Awaitable[None],
-    ],
-) -> None:
-    message = update.effective_message
-    if not message or not message.media_group_id:
-        raise ValueError("collect_media_group 只能接收相册消息")
-    accepted = await enqueue_message(update, context, scope, callback)
-    if not accepted:
-        raise RuntimeError("消息队列已满")
+    user_id: int,
+    forward_fn: Callable[..., Awaitable[object]],
+) -> bool:
+    batches = get_pending_batches(context)
+    if not batches:
+        return False
+
+    context.user_data["pending_updates"] = batches
+    while batches:
+        active_batches = batches
+        outcome = await forward_fn(batches[0], context, user_id)
+        if outcome is False:
+            if context.user_data.get("pending_updates") is not active_batches:
+                replacement = get_pending_batches(context)
+                context.user_data["pending_updates"] = replacement + batches[1:]
+            return False
+        batches = batches[1:]
+        if batches:
+            context.user_data["pending_updates"] = batches
+        else:
+            context.user_data.pop("pending_updates", None)
+    return True
 
 
 def replace_buffered_update(
@@ -171,15 +192,6 @@ def replace_buffered_update(
                     entry["generation"] += 1
                 return True
     return False
-
-
-async def run_serialized(
-    context: ContextTypes.DEFAULT_TYPE,
-    conversation_id: int,
-    callback: Callable[[], Awaitable[object]],
-):
-    future = enqueue_serialized(context, conversation_id, callback, wait=True)
-    return await future
 
 
 def enqueue_serialized(
