@@ -1,8 +1,8 @@
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
-from .command_handler import start, help_command, block, unblock, blacklist, stats, getid, autoreply, panel, exempt
+from .command_handler import start, help_command, block, unblock, getid, autoreply, panel, exempt
 from .user_handler import handle_edited_message, handle_message
 from .callback_handler import handle_callback
-from .admin_handler import handle_admin_edit, handle_admin_reply, view_filtered
+from .admin_handler import handle_admin_edit, handle_admin_reply
 from config import config
 from services.moderation_review import show_reviews, show_audit
 
@@ -47,13 +47,6 @@ def register_handlers(app: Application):
         app.add_handler(CommandHandler("block", block, filters=new_message))
         app.add_handler(CommandHandler("unblock", unblock, filters=new_message))
         app.add_handler(CommandHandler("panel", panel, filters=new_message))
-        app.add_handler(CommandHandler("blacklist", blacklist, filters=new_message))
-        app.add_handler(CommandHandler("stats", stats, filters=new_message))
-        app.add_handler(CommandHandler(
-            "view_filtered",
-            view_filtered,
-            filters=new_message,
-        ))
         app.add_handler(CommandHandler("autoreply", autoreply, filters=new_message))
         app.add_handler(CommandHandler("exempt", exempt, filters=new_message))
         

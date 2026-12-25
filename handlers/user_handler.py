@@ -11,14 +11,15 @@ from services.verification import (
     get_verification_cooldown_remaining,
 )
 from services.thread_manager import get_or_create_thread, invalidate_thread_cache, TopicDeletedError
-from services.gemini_service import gemini_service
+from services.ai_service import ai_service
 from services.media_group_buffer import (
     enqueue_message,
+    forward_pending_batches,
+    get_pending_batches,
     has_active_queue,
     replace_buffered_update,
 )
 from services.message_relay import relay_media_group, relay_message, sync_edited_message
-from utils.media_converter import sticker_to_image
 from services.rate_limiter import rate_limiter
 from config import config
 
@@ -54,21 +55,6 @@ async def _resend_message(update: Update, context: ContextTypes.DEFAULT_TYPE, th
         source_side="user",
     )
 
-
-async def _message_passes_moderation(message, context, user_id, rejection_action="转发"):
-    # Retained for callers; batch delivery uses check_batch to preserve whole albums.
-    from services.moderation import assess
-    from database import moderation_store as store
-    result = await assess(message, user_id)
-    if result['status'] == 'error':
-        from services.ai_alerts import notify_ai_failure
-        result = {**result, 'status': 'error_allowed'}
-        try:
-            await notify_ai_failure(context, result)
-        except Exception:
-            logger.exception('AI 异常通知失败，继续转发消息')
-    await store.audit(user_id, message, result)
-    return result['status'] in {'passed', 'skipped', 'error_allowed'}
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
@@ -177,38 +163,19 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
             await message.reply_text(question, reply_markup=keyboard)
             return
 
-    if _pending_batches(context):
+    if get_pending_batches(context):
         _append_pending_batch(context, updates)
-        await _forward_pending_batches(context, user.id)
+        await forward_pending_batches(context, user.id, _forward_verified_messages)
         return
 
     try:
         outcome = await _forward_verified_messages(updates, context, user.id)
     except Exception:
-        if not _pending_batches(context):
+        if not get_pending_batches(context):
             context.user_data["pending_updates"] = [list(updates)]
         raise
-    if outcome is False and not _pending_batches(context):
+    if outcome is False and not get_pending_batches(context):
         context.user_data["pending_updates"] = [list(updates)]
-
-
-def _pending_batches(context: ContextTypes.DEFAULT_TYPE) -> list[list[Update]]:
-    pending = context.user_data.get("pending_updates")
-    legacy_pending = context.user_data.pop("pending_update", None)
-    if not pending:
-        batches = [[legacy_pending]] if legacy_pending else []
-        if batches:
-            context.user_data["pending_updates"] = batches
-        return batches
-    if isinstance(pending[0], (list, tuple)):
-        batches = pending
-    else:
-        batches = [list(pending)]
-
-    if legacy_pending:
-        batches.insert(0, [legacy_pending])
-    context.user_data["pending_updates"] = batches
-    return batches
 
 
 def _append_pending_batch(context: ContextTypes.DEFAULT_TYPE, updates) -> None:
@@ -216,7 +183,7 @@ def _append_pending_batch(context: ContextTypes.DEFAULT_TYPE, updates) -> None:
         updates,
         key=lambda item: item.effective_message.message_id,
     )
-    batches = _pending_batches(context)
+    batches = get_pending_batches(context)
     batches.append(batch)
     context.user_data["pending_updates"] = batches
 
@@ -348,38 +315,6 @@ async def _forward_verified_messages(
     return True
 
 
-async def _forward_pending_batches(
-    context: ContextTypes.DEFAULT_TYPE,
-    user_id: int,
-) -> bool:
-    batches = [list(batch) for batch in _pending_batches(context)]
-    if not batches:
-        return False
-
-    context.user_data.pop("pending_update", None)
-    context.user_data["pending_updates"] = batches
-    while batches:
-        active_batches = batches
-        outcome = await _forward_verified_messages(
-            batches[0],
-            context,
-            user_id,
-        )
-        if outcome is False:
-            if context.user_data.get("pending_updates") is not active_batches:
-                replacement = [
-                    list(batch) for batch in _pending_batches(context)
-                ]
-                context.user_data["pending_updates"] = replacement + batches[1:]
-            return False
-        batches = batches[1:]
-        if batches:
-            context.user_data["pending_updates"] = batches
-        else:
-            context.user_data.pop("pending_updates", None)
-    return True
-
-
 async def _delete_message_safely(bot, chat_id: int, message_id: int):
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
@@ -401,7 +336,7 @@ async def _send_autoreply_if_enabled(
     knowledge_base_content = await db.get_all_knowledge_content()
     if not knowledge_base_content:
         return
-    autoreply_text = await gemini_service.generate_autoreply(
+    autoreply_text = await ai_service.generate_autoreply(
         message.text,
         knowledge_base_content,
     )
@@ -485,7 +420,7 @@ def _replace_pending_update(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if not message:
         return False
 
-    for batch in _pending_batches(context):
+    for batch in get_pending_batches(context):
         for index, pending_update in enumerate(batch):
             pending_message = pending_update.effective_message
             if (
@@ -498,16 +433,6 @@ def _replace_pending_update(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                     key=lambda item: item.effective_message.message_id
                 )
                 return True
-
-    legacy_pending = context.user_data.get("pending_update")
-    legacy_message = legacy_pending and legacy_pending.effective_message
-    if (
-        legacy_message
-        and legacy_message.chat_id == message.chat_id
-        and legacy_message.message_id == message.message_id
-    ):
-        context.user_data["pending_update"] = update
-        return True
 
     return False
 

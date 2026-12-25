@@ -9,11 +9,11 @@ import pytest
 
 @pytest.fixture
 def verification(monkeypatch):
-    gemini_module = ModuleType("services.gemini_service")
-    gemini_module.gemini_service = SimpleNamespace(
+    gemini_module = ModuleType("services.ai_service")
+    gemini_module.ai_service = SimpleNamespace(
         generate_verification_challenge=AsyncMock()
     )
-    monkeypatch.setitem(sys.modules, "services.gemini_service", gemini_module)
+    monkeypatch.setitem(sys.modules, "services.ai_service", gemini_module)
 
     module_path = Path(__file__).resolve().parents[1] / "services" / "verification.py"
     spec = importlib.util.spec_from_file_location(
@@ -49,7 +49,7 @@ async def test_stale_challenge_does_not_consume_attempt(
         },
     ]
     monkeypatch.setattr(
-        verification.gemini_service,
+        verification.ai_service,
         "generate_verification_challenge",
         AsyncMock(side_effect=challenges),
     )
@@ -94,7 +94,7 @@ async def test_keyboard_uses_option_index_and_current_challenge_id(
         "options": ["a very long answer with : and _", "other"],
     }
     monkeypatch.setattr(
-        verification.gemini_service,
+        verification.ai_service,
         "generate_verification_challenge",
         AsyncMock(return_value=challenge),
     )

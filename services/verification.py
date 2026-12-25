@@ -6,7 +6,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from database import models as db
 from database import moderation_store as store
 from config import config
-from services.gemini_service import gemini_service
+from services.ai_service import ai_service
 
 pending_verifications = {}
 verification_cooldowns = {}
@@ -57,7 +57,7 @@ def _build_keyboard(verification):
     ])
 
 async def create_verification(user_id: int):
-    challenge = await gemini_service.generate_verification_challenge()
+    challenge = await ai_service.generate_verification_challenge()
     existing_attempts = pending_verifications.get(user_id, {}).get('attempts', 0)
     verification = _build_verification(challenge, existing_attempts)
     await store.record_verification(user_id, verification, "issued")
@@ -106,7 +106,7 @@ async def verify_answer(user_id: int, challenge_id: str, option_index: int):
         )
         return False, message, True, None, False
     
-    challenge = await gemini_service.generate_verification_challenge()
+    challenge = await ai_service.generate_verification_challenge()
     next_verification = _build_verification(challenge, verification['attempts'])
     await store.record_verification(user_id, next_verification, 'issued')
     pending_verifications[user_id] = next_verification

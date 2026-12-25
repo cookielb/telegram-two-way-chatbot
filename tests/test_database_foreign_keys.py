@@ -25,7 +25,7 @@ async def test_add_to_blacklist_creates_unknown_user_with_foreign_keys_enabled(t
         async with connection.execute("PRAGMA foreign_keys") as cursor:
             foreign_keys = (await cursor.fetchone())[0]
         async with connection.execute(
-            "SELECT first_name, is_blacklisted, blacklist_strikes "
+            "SELECT first_name, blacklist_strikes "
             "FROM users WHERE user_id = ?",
             (9101,),
         ) as cursor:
@@ -37,7 +37,7 @@ async def test_add_to_blacklist_creates_unknown_user_with_foreign_keys_enabled(t
             blacklist_entry = await cursor.fetchone()
 
     assert foreign_keys == 1
-    assert user == ("User_9101", 1, 1)
+    assert user == ("User_9101", 1)
     assert blacklist_entry == ("test block", 7001, 1)
 
 

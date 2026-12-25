@@ -147,7 +147,7 @@ async def _format_filtered_messages(messages, page: int, total_pages: int):
     
     return response
 
-async def _get_filtered_messages_keyboard(page: int, total_pages: int, callback_prefix: str = "filtered_page_"):
+async def _get_filtered_messages_keyboard(page: int, total_pages: int, callback_prefix: str = "panel_filtered_page_"):
     keyboard = []
     
     if total_pages <= 1:
@@ -165,36 +165,3 @@ async def _get_filtered_messages_keyboard(page: int, total_pages: int, callback_
         keyboard.append(buttons)
     
     return InlineKeyboardMarkup(keyboard) if keyboard else None
-
-async def view_filtered(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await db.is_admin(update.effective_user.id):
-        await update.message.reply_text("您没有权限执行此操作。")
-        return
-
-    MESSAGES_PER_PAGE = 5
-    page = 1
-
-    total_count = await db.get_filtered_messages_count()
-    
-    if total_count == 0:
-        await update.message.reply_text("没有找到被过滤的消息。")
-        return
-    
-    total_pages = (total_count + MESSAGES_PER_PAGE - 1) // MESSAGES_PER_PAGE
-
-    offset = (page - 1) * MESSAGES_PER_PAGE
-
-    messages = await db.get_filtered_messages(MESSAGES_PER_PAGE, offset)
-    
-    if not messages:
-        await update.message.reply_text("没有找到被过滤的消息。")
-        return
-
-    response = await _format_filtered_messages(messages, page, total_pages)
-
-    keyboard = await _get_filtered_messages_keyboard(page, total_pages)
-
-    if keyboard:
-        await update.message.reply_text(response, reply_markup=keyboard)
-    else:
-        await update.message.reply_text(response)

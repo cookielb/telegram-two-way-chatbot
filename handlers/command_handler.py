@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from database import models as db
-from services.blacklist import block_user, unblock_user, get_blacklist_keyboard
+from services.blacklist import block_user, unblock_user
 from utils.decorators import admin_only
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -34,22 +34,16 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "- 支持Markdown格式\n"
         "- 首次发送消息需要进行人机验证\n\n"
         "管理员命令:\n"
-        "- `/block` - 在用户话题输入拉黑用户\n"
-        "- `/blacklist` - 查看黑名单\n"
-        "- `/stats` - 查看统计信息\n"
-        "- `/view_filtered` - 查看被拦截信息及发送者\n"
+        "- `/panel` - 打开管理面板（黑名单、用户列表、被过滤消息、自动回复、AI 模型设置）\n"
+        "- `/block` - 在用户话题输入或指定用户 ID 拉黑用户\n"
+        "- `/unblock` - 解除拉黑\n"
         "- `/exempt` - 豁免用户内容审查（临时或永久）\n"
+        "- `/autoreply` - 自动回复及知识库管理\n"
+        "- `/review` - 查看待审核消息\n"
+        "- `/audit` - 查看验证和审查记录\n"
     )
     
     await update.message.reply_text(help_text, parse_mode='Markdown')
-
-@admin_only
-async def blacklist(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message, keyboard = await get_blacklist_keyboard(page=1)
-    if keyboard:
-        await update.message.reply_text(message, reply_markup=keyboard, parse_mode='Markdown')
-    else:
-        await update.message.reply_text(message)
 
 @admin_only
 async def block(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -93,30 +87,6 @@ async def unblock(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(response)
     except (ValueError, IndexError):
         await update.message.reply_text("无效的用户ID。")
-
-@admin_only
-async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    total_users = await db.get_total_users_count()
-    blocked_users = await db.get_blocked_users_count()
-    
-    stats_message = (
-        f"机器人统计数据\n"
-        f"---------------------\n"
-        f"总用户数: {total_users}\n"
-        f"黑名单用户数: {blocked_users}\n\n"
-        f"请选择要查看的列表："
-    )
-    
-    keyboard = [
-        [InlineKeyboardButton("所有用户列表", callback_data="stats_list_all_users_page_1")],
-        [InlineKeyboardButton("黑名单用户列表", callback_data="stats_list_blacklist_page_1")]
-    ]
-    
-    await update.message.reply_text(
-        stats_message, 
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode='Markdown'
-    )
 
 async def getid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_type = update.effective_chat.type
@@ -324,11 +294,12 @@ async def autoreply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [
                 InlineKeyboardButton(
                     "关闭自动回复" if is_enabled else "开启自动回复",
-                    callback_data=f"autoreply_toggle"
+                    callback_data="panel_autoreply_toggle"
                 )
             ],
-            [InlineKeyboardButton("管理知识库", callback_data="autoreply_kb_list_page_1")],
-            [InlineKeyboardButton("添加知识条目", callback_data="autoreply_kb_add")],
+            [InlineKeyboardButton("管理知识库", callback_data="panel_autoreply_kb_list_page_1")],
+            [InlineKeyboardButton("添加知识条目", callback_data="panel_autoreply_kb_add")],
+            [InlineKeyboardButton("返回主面板", callback_data="panel_back")],
         ]
         
         await update.message.reply_text(

@@ -41,7 +41,7 @@ async def test_reply_bypasses_ai_only_after_success(conversation, monkeypatch, s
     monkeypatch.setattr(admin_handler, 'relay_media_group', sender)
     monkeypatch.setattr(moderation, 'quick_advertising_check', lambda text: None)
     analyze = AsyncMock(return_value={'status': 'passed'})
-    monkeypatch.setattr(moderation.gemini_service, 'analyze_message', analyze)
+    monkeypatch.setattr(moderation.ai_service, 'analyze_message', analyze)
 
     if failed:
         with pytest.raises(RuntimeError, match='send failed'):
@@ -89,7 +89,7 @@ async def test_local_rules_still_apply_after_reply(conversation, monkeypatch):
     verdict = {'status': 'review', 'reason': 'local advertising rule'}
     monkeypatch.setattr(moderation, 'quick_advertising_check', lambda text: verdict)
     analyze = AsyncMock()
-    monkeypatch.setattr(moderation.gemini_service, 'analyze_message', analyze)
+    monkeypatch.setattr(moderation.ai_service, 'analyze_message', analyze)
     assert await moderation.assess(make_message(), 42) == verdict
     analyze.assert_not_awaited()
 
