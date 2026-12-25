@@ -232,6 +232,8 @@ docker compose up -d --force-recreate
 | AI_RETRY_ATTEMPTS | 2 | 最大尝试次数，含首次；密钥、限额、模型错误提前结束重试 |
 | AI_ALERT_INTERVAL_SECONDS | 3600 | 同一管理员 AI 异常通知间隔，秒；重启后计时重新开始 |
 | VERIFICATION_ENABLED | true | 新用户人机验证开关；删除话题触发的重新验证走专用流程 |
+| MAX_PENDING_BATCHES | 5 | 未验证用户在内存中最多保留的待发消息批次上限，超出丢弃最早批次 |
+| VERIFICATION_POOL_SIZE | 20 | 后台预生成的 AI 验证题池容量；0 表示禁用预生成 |
 | MAX_MESSAGES_PER_MINUTE | 30 | 每用户普通消息限流值，编辑使用独立预算 |
 | MAX_WORKERS | 5 | 消息处理并发上限 |
 

@@ -209,9 +209,8 @@ async def check_batch(updates, context, user_id, *, operation='new', precheck=Fa
                     user_id,
                     f"用户累计 {strikes} 次拦截已被自动封禁",
                 )
-                user_data = getattr(context, "user_data", None)
-                if isinstance(user_data, dict):
-                    user_data.pop("pending_updates", None)
+                from services.media_group_buffer import clear_pending_batches
+                clear_pending_batches(context, user_id)
                 try:
                     await messages[0].reply_text(
                         "您的消息多次违反规则被拦截，账号已被封禁。\n\n如有疑问请联系管理员。"

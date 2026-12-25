@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Optional
 
@@ -13,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 _BUFFER_KEY = "message_relay_media_groups"
 _SEMAPHORE_KEY = "message_relay_worker_semaphore"
+_PENDING_TIMESTAMPS_KEY = "pending_updates_timestamps"
+_MAX_PENDING_USERS = 500
+_pending_user_buffers: OrderedDict[int, dict] = OrderedDict()
 _SETTLE_SECONDS = 1.0
 _MAX_ENTRIES_PER_CONVERSATION = max(20, config.MAX_MESSAGES_PER_MINUTE * 2)
 _MAX_GLOBAL_ENTRIES = max(100, config.MAX_WORKERS * config.MAX_MESSAGES_PER_MINUTE * 4)
@@ -123,16 +128,110 @@ async def enqueue_message(
     return True
 
 
-def get_pending_batches(context: ContextTypes.DEFAULT_TYPE) -> list[list[Update]]:
-    pending = context.user_data.get("pending_updates")
+def _prune_user_data_batches(user_data: dict, now: float) -> list[list[Update]]:
+    pending = user_data.get("pending_updates")
     if not pending:
+        user_data.pop("pending_updates", None)
+        user_data.pop(_PENDING_TIMESTAMPS_KEY, None)
         return []
     if isinstance(pending[0], (list, tuple)):
         batches = [list(batch) for batch in pending]
     else:
         batches = [list(pending)]
-    context.user_data["pending_updates"] = batches
+
+    timestamps = user_data.get(_PENDING_TIMESTAMPS_KEY)
+    if isinstance(timestamps, list) and len(timestamps) == len(batches):
+        timeout = max(1, config.VERIFICATION_TIMEOUT)
+        kept = [
+            (batch, ts)
+            for batch, ts in zip(batches, timestamps)
+            if now - ts <= timeout
+        ]
+        if not kept:
+            user_data.pop("pending_updates", None)
+            user_data.pop(_PENDING_TIMESTAMPS_KEY, None)
+            return []
+        batches = [batch for batch, _ in kept]
+        user_data[_PENDING_TIMESTAMPS_KEY] = [ts for _, ts in kept]
+
+    user_data["pending_updates"] = batches
     return batches
+
+
+def prune_expired_pending_users(now: Optional[float] = None) -> None:
+    current = time.monotonic() if now is None else now
+    for uid, user_data in list(_pending_user_buffers.items()):
+        if not _prune_user_data_batches(user_data, current):
+            _pending_user_buffers.pop(uid, None)
+    while len(_pending_user_buffers) > _MAX_PENDING_USERS:
+        _, oldest_data = _pending_user_buffers.popitem(last=False)
+        oldest_data.pop("pending_updates", None)
+        oldest_data.pop(_PENDING_TIMESTAMPS_KEY, None)
+
+
+def clear_pending_batches(
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: Optional[int] = None,
+) -> None:
+    user_data = getattr(context, "user_data", None)
+    if isinstance(user_data, dict):
+        user_data.pop("pending_updates", None)
+        user_data.pop(_PENDING_TIMESTAMPS_KEY, None)
+    if user_id is not None:
+        _pending_user_buffers.pop(user_id, None)
+    elif isinstance(user_data, dict):
+        for uid, tracked in list(_pending_user_buffers.items()):
+            if tracked is user_data:
+                _pending_user_buffers.pop(uid, None)
+
+
+def get_pending_batches(context: ContextTypes.DEFAULT_TYPE) -> list[list[Update]]:
+    user_data = getattr(context, "user_data", None)
+    if not isinstance(user_data, dict):
+        return []
+    batches = _prune_user_data_batches(user_data, time.monotonic())
+    if not batches:
+        for uid, tracked in list(_pending_user_buffers.items()):
+            if tracked is user_data:
+                _pending_user_buffers.pop(uid, None)
+    return batches
+
+
+def append_pending_batch(
+    context: ContextTypes.DEFAULT_TYPE,
+    updates,
+    *,
+    user_id: Optional[int] = None,
+) -> int:
+    now = time.monotonic()
+    prune_expired_pending_users(now)
+
+    batches = get_pending_batches(context)
+    existing_timestamps = context.user_data.get(_PENDING_TIMESTAMPS_KEY)
+    if isinstance(existing_timestamps, list) and len(existing_timestamps) == len(batches):
+        timestamps = list(existing_timestamps)
+    else:
+        timestamps = [now] * len(batches)
+
+    batch = sorted(updates, key=lambda item: item.effective_message.message_id)
+    batches.append(batch)
+    timestamps.append(now)
+
+    max_batches = max(1, config.MAX_PENDING_BATCHES)
+    dropped = max(0, len(batches) - max_batches)
+    if dropped > 0:
+        batches = batches[-max_batches:]
+        timestamps = timestamps[-max_batches:]
+
+    context.user_data["pending_updates"] = batches
+    context.user_data[_PENDING_TIMESTAMPS_KEY] = timestamps
+
+    if user_id is not None:
+        _pending_user_buffers[user_id] = context.user_data
+        _pending_user_buffers.move_to_end(user_id)
+        prune_expired_pending_users(now)
+
+    return dropped
 
 
 async def forward_pending_batches(
@@ -144,6 +243,13 @@ async def forward_pending_batches(
     if not batches:
         return False
 
+    existing_timestamps = context.user_data.get(_PENDING_TIMESTAMPS_KEY)
+    has_timestamps = (
+        isinstance(existing_timestamps, list)
+        and len(existing_timestamps) == len(batches)
+    )
+    timestamps = list(existing_timestamps) if has_timestamps else None
+
     context.user_data["pending_updates"] = batches
     while batches:
         active_batches = batches
@@ -151,13 +257,25 @@ async def forward_pending_batches(
         if outcome is False:
             if context.user_data.get("pending_updates") is not active_batches:
                 replacement = get_pending_batches(context)
+                rep_ts = context.user_data.get(_PENDING_TIMESTAMPS_KEY)
                 context.user_data["pending_updates"] = replacement + batches[1:]
+                if timestamps is not None:
+                    if isinstance(rep_ts, list) and len(rep_ts) == len(replacement):
+                        merged_ts = list(rep_ts) + timestamps[1:]
+                    else:
+                        now = time.monotonic()
+                        merged_ts = [now] * len(replacement) + timestamps[1:]
+                    context.user_data[_PENDING_TIMESTAMPS_KEY] = merged_ts
             return False
         batches = batches[1:]
+        if timestamps is not None:
+            timestamps = timestamps[1:]
         if batches:
             context.user_data["pending_updates"] = batches
+            if timestamps is not None:
+                context.user_data[_PENDING_TIMESTAMPS_KEY] = timestamps
         else:
-            context.user_data.pop("pending_updates", None)
+            clear_pending_batches(context, user_id)
     return True
 
 

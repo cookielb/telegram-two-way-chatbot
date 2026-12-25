@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 
 from database import models as db
 from services.media_group_buffer import (
+    clear_pending_batches,
     enqueue_serialized,
     forward_pending_batches,
     get_pending_batches,
@@ -254,7 +255,7 @@ async def _process_verification_callback(
         return
 
     if is_banned:
-        context.user_data.pop("pending_updates", None)
+        clear_pending_batches(context, user_id)
         await query.edit_message_text(text=message, reply_markup=None)
         return
 
@@ -265,6 +266,9 @@ async def _process_verification_callback(
             reply_markup=new_keyboard,
         )
         return
+
+    if not success:
+        clear_pending_batches(context, user_id)
 
     try:
         await query.edit_message_text(text=message)
