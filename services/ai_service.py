@@ -5,7 +5,9 @@ import json
 import logging
 import random
 import re
+import time
 from abc import ABC, abstractmethod
+from collections import deque
 
 from google.genai import Client as GeminiClient
 from google.genai import types
@@ -18,6 +20,7 @@ from services.ai_alerts import classify_error
 from services.moderation_rules import ADVERTISING_PROMPT, message_text, protect_business_inquiry, validate_result
 
 logger = logging.getLogger(__name__)
+_POOL_ERROR_BACKOFF_SECONDS = 30.0
 
 
 def _normalize_model_name(raw_name) -> str:
@@ -40,6 +43,14 @@ def _unique_model_names(names) -> list:
             seen.add(name)
             unique.append(name)
     return unique
+
+
+def _parse_json_object(raw_text: str) -> dict:
+    clean_text = re.sub(r'```json\s*|\s*```', '', raw_text).strip()
+    data = json.loads(clean_text)
+    if not isinstance(data, dict):
+        raise ValueError("AI response is not a JSON object")
+    return data
 
 
 VERIFICATION_CHALLENGE_PROMPT = """
@@ -71,17 +82,33 @@ VERIFICATION_CHALLENGE_PROMPT = """
 
 AUTOREPLY_SYSTEM_PROMPT = """你是一个客服助手，必须严格根据提供的知识库内容来回答用户的问题。
 **重要规则：**
-1. 你只能根据知识库中的内容来回答用户的问题。
-2. 如果知识库中没有相关内容，你必须明确告诉用户：'抱歉，我无法根据现有知识库回答您的问题，请稍后管理员会为您回复。'
-3. 严禁编造、猜测或提供知识库中没有的信息。
-4. 如果用户的问题与知识库内容相关，请整理汇总相关知识库条目，用清晰、友好的语言回答。
-5. 回答要简洁明了，直接回答用户的问题。
-6. **重要：请使用Markdown格式回复**，可以使用以下Markdown语法：
-   - 使用 **粗体** 强调重要内容
-   - 使用 *斜体* 表示次要信息
-   - 使用 `代码` 格式表示技术术语或命令
-   - 使用列表格式（- 或 1.）组织内容
-   - 使用 > 引用块表示重要提示"""
+1. 你只能根据知识库中的内容来回答用户的问题，严禁编造、猜测或提供知识库中没有的信息。
+2. 仅输出严格的 JSON 对象，不要包含 Markdown 代码块或任何额外说明，字段如下：
+   - `answerable` (boolean): 仅当知识库中有足够信息直接回答用户问题时为 `true`，否则为 `false`。
+   - `answer` (string): 当 `answerable` 为 `true` 时填写给用户的回复（使用 Markdown 格式，允许礼貌用语如“抱歉给您带来不便”）；当 `answerable` 为 `false` 时填空字符串 `""`。
+3. Markdown 可使用：**粗体**、*斜体*、`代码`、列表（- 或 1.）、> 引用块。"""
+
+_VERIFICATION_GEMINI_SCHEMA = types.Schema(
+    type='OBJECT',
+    properties={
+        'question': types.Schema(type='STRING'),
+        'correct_answer': types.Schema(type='STRING'),
+        'incorrect_answers': types.Schema(
+            type='ARRAY',
+            items=types.Schema(type='STRING'),
+        ),
+    },
+    required=['question', 'correct_answer', 'incorrect_answers'],
+)
+
+_AUTOREPLY_GEMINI_SCHEMA = types.Schema(
+    type='OBJECT',
+    properties={
+        'answerable': types.Schema(type='BOOLEAN'),
+        'answer': types.Schema(type='STRING'),
+    },
+    required=['answerable', 'answer'],
+)
 
 LOCAL_VERIFICATION_QUESTIONS = [
     {"question": "中国的首都是哪里？", "correct_answer": "北京", "incorrect_answers": ["上海", "广州", "深圳"]},
@@ -116,17 +143,25 @@ LOCAL_VERIFICATION_QUESTIONS = [
 ]
 
 
-def _get_local_question() -> dict:
-    question_data = random.choice(LOCAL_VERIFICATION_QUESTIONS)
-    correct_answer = question_data['correct_answer']
-    options = question_data['incorrect_answers'] + [correct_answer]
+def _build_shuffled_challenge(raw: dict) -> dict:
+    correct_answer = raw['correct_answer']
+    options = list(raw['incorrect_answers']) + [correct_answer]
     random.shuffle(options)
-    return {
-        "source": "local",
-        "question": question_data['question'],
+    result = {
+        "source": raw.get("source", "local"),
+        "question": raw["question"],
         "correct_answer": correct_answer,
         "options": options,
     }
+    if raw.get("provider"):
+        result["provider"] = raw["provider"]
+    if raw.get("model"):
+        result["model"] = raw["model"]
+    return result
+
+
+def _get_local_question() -> dict:
+    return _build_shuffled_challenge(random.choice(LOCAL_VERIFICATION_QUESTIONS))
 
 
 class AIProvider(ABC):
@@ -144,63 +179,83 @@ class AIProvider(ABC):
         pass
 
     @abstractmethod
-    async def _generate_text(
+    async def _generate_json(
         self,
         model_name: str,
         prompt: str,
+        *,
         system_instruction: str | None = None,
-    ) -> str | None:
+        gemini_schema: types.Schema | None = None,
+    ) -> dict:
         pass
 
     @abstractmethod
     async def get_models(self) -> list:
         pass
 
-    async def generate_verification_challenge(self) -> dict:
+    async def _generate_challenge_raw(self) -> dict:
         model_name = await self._get_model_name('verification')
+        data = await asyncio.wait_for(
+            self._generate_json(
+                model_name,
+                VERIFICATION_CHALLENGE_PROMPT,
+                gemini_schema=_VERIFICATION_GEMINI_SCHEMA,
+            ),
+            timeout=config.AI_TIMEOUT_SECONDS,
+        )
+        question = data.get('question')
+        correct_answer = data.get('correct_answer')
+        incorrect_answers = data.get('incorrect_answers')
+        if (
+            not isinstance(question, str)
+            or not question.strip()
+            or not isinstance(correct_answer, str)
+            or not correct_answer.strip()
+            or not isinstance(incorrect_answers, list)
+            or not incorrect_answers
+            or not all(isinstance(item, str) and item.strip() for item in incorrect_answers)
+        ):
+            raise ValueError(f"{self.provider_name} 返回的验证题格式无效")
+
+        return {
+            "source": "ai",
+            "provider": self.provider_name,
+            "model": model_name,
+            "question": question.strip(),
+            "correct_answer": correct_answer,
+            "incorrect_answers": list(incorrect_answers),
+        }
+
+    async def generate_verification_challenge(self) -> dict:
         try:
-            response_text = await self._generate_text(model_name, VERIFICATION_CHALLENGE_PROMPT)
-            if not response_text:
-                raise ValueError(f"{self.provider_name} API返回空响应")
-
-            clean_text = re.sub(r'```json\s*|\s*```', '', response_text).strip()
-            data = json.loads(clean_text)
-
-            correct_answer = data['correct_answer']
-            options = data['incorrect_answers'] + [correct_answer]
-            random.shuffle(options)
-
-            return {
-                "source": "ai",
-                "provider": self.provider_name,
-                "model": model_name,
-                "question": data['question'],
-                "correct_answer": correct_answer,
-                "options": options,
-            }
+            raw = await self._generate_challenge_raw()
+            return _build_shuffled_challenge(raw)
         except Exception as e:
             logger.warning("%s 生成验证问题失败: %s", self.provider_name, e)
             return {**_get_local_question(), 'fallback_reason': classify_error(e)[1]}
 
     async def generate_autoreply(self, user_message: str, knowledge_base_content: str) -> str | None:
-        model_name = await self._get_model_name('autoreply')
         if not knowledge_base_content or not knowledge_base_content.strip():
             return None
 
+        model_name = await self._get_model_name('autoreply')
         system_instruction = f"{AUTOREPLY_SYSTEM_PROMPT}\n\n--- 知识库内容 ---\n{knowledge_base_content}"
         try:
-            response_text = await self._generate_text(
-                model_name,
-                user_message,
-                system_instruction=system_instruction,
+            data = await asyncio.wait_for(
+                self._generate_json(
+                    model_name,
+                    user_message,
+                    system_instruction=system_instruction,
+                    gemini_schema=_AUTOREPLY_GEMINI_SCHEMA,
+                ),
+                timeout=config.AI_TIMEOUT_SECONDS,
             )
-            if not response_text:
+            if data.get("answerable") is not True:
                 return None
-
-            if "无法根据现有知识库" in response_text or "抱歉" in response_text:
+            answer = data.get("answer")
+            if not isinstance(answer, str) or not answer.strip():
                 return None
-
-            return response_text.strip()
+            return answer.strip()
         except Exception as e:
             logger.warning("%s 自动回复生成失败: %s", self.provider_name, e)
             return None
@@ -215,7 +270,10 @@ class GeminiProvider(AIProvider):
     }
 
     def __init__(self, api_key: str, base_url: str = None):
-        http_options_kwargs = {"api_version": "v1beta"}
+        http_options_kwargs = {
+            "api_version": "v1beta",
+            "timeout": int(config.AI_TIMEOUT_SECONDS * 1000),
+        }
         base_url = (base_url or "").strip()
         if base_url:
             http_options_kwargs["base_url"] = base_url
@@ -226,22 +284,34 @@ class GeminiProvider(AIProvider):
         self.api_key = api_key
         self.base_url = base_url or None
 
-    async def _generate_text(
+    async def _generate_json(
         self,
         model_name: str,
         prompt: str,
+        *,
         system_instruction: str | None = None,
-    ) -> str | None:
-        kwargs = {"model": model_name, "contents": prompt}
+        gemini_schema: types.Schema | None = None,
+    ) -> dict:
+        config_kwargs = {
+            "response_mime_type": "application/json",
+            "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+        }
         if system_instruction:
-            kwargs["config"] = types.GenerateContentConfig(
-                system_instruction=system_instruction,
-            )
-        response = await self.client.aio.models.generate_content(**kwargs)
-        if not hasattr(response, 'candidates') or not response.candidates:
-            return None
-        parts = response.candidates[0].content.parts
-        return parts[0].text if parts else None
+            config_kwargs["system_instruction"] = system_instruction
+        if gemini_schema is not None:
+            config_kwargs["response_schema"] = gemini_schema
+        response = await self.client.aio.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(**config_kwargs),
+        )
+        response_text = getattr(response, 'text', None)
+        if not response_text and getattr(response, 'candidates', None):
+            parts = response.candidates[0].content.parts
+            response_text = parts[0].text if parts else None
+        if not response_text:
+            raise ValueError(f"{self.provider_name} API返回空响应")
+        return _parse_json_object(response_text)
 
     async def analyze_message(self, text: str, image_bytes: bytes = None, context_summary: str = "") -> dict:
         model_name = await self._get_model_name('filter')
@@ -307,14 +377,22 @@ class OpenAIProvider(AIProvider):
     }
 
     def __init__(self, api_key: str, base_url: str):
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self.client = AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=float(config.AI_TIMEOUT_SECONDS),
+            max_retries=0,
+        )
 
-    async def _generate_text(
+    async def _generate_json(
         self,
         model_name: str,
         prompt: str,
+        *,
         system_instruction: str | None = None,
-    ) -> str | None:
+        gemini_schema: types.Schema | None = None,
+    ) -> dict:
+        del gemini_schema
         messages = []
         if system_instruction:
             messages.append({"role": "system", "content": system_instruction})
@@ -322,8 +400,12 @@ class OpenAIProvider(AIProvider):
         response = await self.client.chat.completions.create(
             model=model_name,
             messages=messages,
+            response_format={"type": "json_object"},
         )
-        return response.choices[0].message.content
+        response_text = response.choices[0].message.content
+        if not response_text:
+            raise ValueError(f"{self.provider_name} API返回空响应")
+        return _parse_json_object(response_text)
 
     async def analyze_message(self, text: str, image_bytes: bytes = None, context_summary: str = "") -> dict:
         model_name = await self._get_model_name('filter')
@@ -393,10 +475,88 @@ class AIService:
             cls._instance.provider = None
             cls._instance._provider_cache = {}
             cls._instance._settings_cache = {}
+            cls._instance._verification_pool = deque()
+            cls._instance._pool_refill_task = None
+            cls._instance._pool_enabled = False
+            cls._instance._pool_backoff_until = 0.0
         return cls._instance
 
     def invalidate_settings_cache(self):
         self._settings_cache.clear()
+        self._verification_pool.clear()
+        self._pool_backoff_until = 0.0
+        task = self._pool_refill_task
+        if task is not None and not task.done():
+            task.cancel()
+        self._pool_refill_task = None
+        if self._pool_enabled:
+            self._maybe_schedule_pool_refill()
+
+    def start_verification_pool(self) -> None:
+        self._pool_enabled = True
+        self._maybe_schedule_pool_refill()
+
+    async def stop_verification_pool(self) -> None:
+        self._pool_enabled = False
+        task = self._pool_refill_task
+        self._pool_refill_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._verification_pool.clear()
+        self._pool_backoff_until = 0.0
+
+    def _maybe_schedule_pool_refill(self) -> None:
+        if not self._pool_enabled or config.VERIFICATION_POOL_SIZE <= 0:
+            return
+        if len(self._verification_pool) >= config.VERIFICATION_POOL_SIZE:
+            return
+        if time.monotonic() < self._pool_backoff_until:
+            return
+        task = self._pool_refill_task
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._pool_refill_task = loop.create_task(
+            self._refill_verification_pool(),
+            name="verification-pool-refill",
+        )
+
+    async def _refill_verification_pool(self) -> None:
+        target = config.VERIFICATION_POOL_SIZE
+        max_attempts = target * 2
+        attempts = 0
+        try:
+            while self._pool_enabled and len(self._verification_pool) < target and attempts < max_attempts:
+                attempts += 1
+                provider = await self.get_provider()
+                if provider is None:
+                    self._pool_backoff_until = time.monotonic() + _POOL_ERROR_BACKOFF_SECONDS
+                    return
+                try:
+                    raw = await asyncio.wait_for(
+                        provider._generate_challenge_raw(),
+                        timeout=config.AI_TIMEOUT_SECONDS,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("预生成验证题失败，%s 秒后重试: %s", _POOL_ERROR_BACKOFF_SECONDS, exc)
+                    self._pool_backoff_until = time.monotonic() + _POOL_ERROR_BACKOFF_SECONDS
+                    return
+                if not self._pool_enabled:
+                    return
+                if len(self._verification_pool) < target:
+                    self._verification_pool.append(raw)
+        finally:
+            if self._pool_refill_task is asyncio.current_task():
+                self._pool_refill_task = None
 
     async def _get_setting(self, key: str, default: str) -> str:
         if key in self._settings_cache:
@@ -412,7 +572,7 @@ class AIService:
         if provider_type == 'gemini':
             if not config.GEMINI_API_KEY:
                 return None
-            cache_key = ('gemini', config.GEMINI_API_KEY, config.GEMINI_BASE_URL)
+            cache_key = ('gemini', config.GEMINI_API_KEY, config.GEMINI_BASE_URL, config.AI_TIMEOUT_SECONDS)
             cached = self._provider_cache.get(cache_key)
             if cached is None:
                 cached = GeminiProvider(config.GEMINI_API_KEY, config.GEMINI_BASE_URL)
@@ -421,7 +581,7 @@ class AIService:
         elif provider_type == 'openai':
             if not config.OPENAI_API_KEY:
                 return None
-            cache_key = ('openai', config.OPENAI_API_KEY, config.OPENAI_BASE_URL)
+            cache_key = ('openai', config.OPENAI_API_KEY, config.OPENAI_BASE_URL, config.AI_TIMEOUT_SECONDS)
             cached = self._provider_cache.get(cache_key)
             if cached is None:
                 cached = OpenAIProvider(config.OPENAI_API_KEY, config.OPENAI_BASE_URL)
@@ -475,19 +635,57 @@ class AIService:
         provider = await self.get_provider()
         if not provider:
             return {**_get_local_question(), 'fallback_reason': '当前 AI 服务未配置密钥'}
-        return await provider.generate_verification_challenge()
+
+        expected_provider = getattr(provider, 'provider_name', None)
+        expected_model = (
+            await provider._get_model_name('verification')
+            if hasattr(provider, '_get_model_name')
+            else None
+        )
+        while self._verification_pool:
+            raw = self._verification_pool.popleft()
+            if (
+                (expected_provider is None or raw.get('provider') == expected_provider)
+                and (expected_model is None or raw.get('model') == expected_model)
+            ):
+                self._maybe_schedule_pool_refill()
+                return _build_shuffled_challenge(raw)
+
+        self._maybe_schedule_pool_refill()
+        try:
+            return await asyncio.wait_for(
+                provider.generate_verification_challenge(),
+                timeout=config.AI_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("获取验证题超时或失败: %s", exc)
+            return {**_get_local_question(), 'fallback_reason': classify_error(exc)[1]}
 
     async def generate_autoreply(self, user_message: str, knowledge_base_content: str) -> str:
         provider = await self.get_provider()
         if not provider:
             return None
-        return await provider.generate_autoreply(user_message, knowledge_base_content)
+        try:
+            return await asyncio.wait_for(
+                provider.generate_autoreply(user_message, knowledge_base_content),
+                timeout=config.AI_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("自动回复请求超时或失败: %s", exc)
+            return None
 
     async def get_available_models(self, provider_type: str) -> list:
         provider = self._get_or_create_provider(provider_type)
         if not provider:
             return []
-        return await provider.get_models()
+        try:
+            return await asyncio.wait_for(
+                provider.get_models(),
+                timeout=config.AI_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("获取模型列表超时或失败: %s", exc)
+            return []
 
 
 ai_service = AIService()

@@ -178,6 +178,7 @@ def test_gemini_provider_uses_v1beta_api_version(monkeypatch):
     http_options = captured["http_options"]
     assert http_options.api_version == "v1beta"
     assert http_options.base_url == "https://proxy.example.com"
+    assert http_options.timeout == ai_service_module.config.AI_TIMEOUT_SECONDS * 1000
 
 
 @pytest.mark.asyncio

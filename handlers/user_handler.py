@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from telegram import ReplyParameters, Update
@@ -13,6 +14,8 @@ from services.verification import (
 from services.thread_manager import get_or_create_thread, invalidate_thread_cache, TopicDeletedError
 from services.ai_service import ai_service
 from services.media_group_buffer import (
+    append_pending_batch,
+    clear_pending_batches,
     enqueue_message,
     forward_pending_batches,
     get_pending_batches,
@@ -25,6 +28,81 @@ from config import config
 
 
 logger = logging.getLogger(__name__)
+_AUTOREPLY_SEMAPHORE_KEY = "autoreply_worker_semaphore"
+_background_autoreply_tasks: set[asyncio.Task] = set()
+
+
+def _get_autoreply_semaphore(context) -> asyncio.Semaphore:
+    bot_data = getattr(context, "bot_data", None)
+    if isinstance(bot_data, dict):
+        semaphore = bot_data.get(_AUTOREPLY_SEMAPHORE_KEY)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(max(1, config.MAX_WORKERS))
+            bot_data[_AUTOREPLY_SEMAPHORE_KEY] = semaphore
+        return semaphore
+    return asyncio.Semaphore(max(1, config.MAX_WORKERS))
+
+
+async def _run_autoreply_task(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: int,
+    thread_id: int,
+    forwarded_message_id: int,
+) -> None:
+    try:
+        async with _get_autoreply_semaphore(context):
+            await _send_autoreply_if_enabled(
+                update=update,
+                context=context,
+                user_id=user_id,
+                thread_id=thread_id,
+                forwarded_message_id=forwarded_message_id,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("自动回复发送失败，原始消息已成功转发")
+
+
+def _schedule_autoreply(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: int,
+    thread_id: int,
+    forwarded_message_id: int,
+) -> asyncio.Task:
+    coro = _run_autoreply_task(
+        update=update,
+        context=context,
+        user_id=user_id,
+        thread_id=thread_id,
+        forwarded_message_id=forwarded_message_id,
+    )
+    application = getattr(context, "application", None)
+    if hasattr(application, "create_task"):
+        task = application.create_task(coro, name=f"autoreply-{user_id}")
+    else:
+        task = asyncio.create_task(coro, name=f"autoreply-{user_id}")
+    _background_autoreply_tasks.add(task)
+    task.add_done_callback(_background_autoreply_tasks.discard)
+    return task
+
+
+async def drain_background_autoreply_tasks(timeout: float = 5.0) -> None:
+    if not _background_autoreply_tasks:
+        return
+    pending = list(_background_autoreply_tasks)
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*pending, return_exceptions=True),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def handle_invalid_thread(
@@ -34,7 +112,8 @@ async def handle_invalid_thread(
     pending_updates=None,
 ):
     await db.reset_user_relay_state(user_id)
-    context.user_data['pending_updates'] = [pending_updates or [update]]
+    clear_pending_batches(context, user_id)
+    append_pending_batch(context, pending_updates or [update], user_id=user_id)
     question, keyboard = await create_verification(user_id)
     full_message = (
         "您的话题已被删除，请重新进行验证；验证通过后将创建新话题并发送已保留的消息。\n\n"
@@ -146,25 +225,30 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
         if not config.VERIFICATION_ENABLED:
             await db.update_user_verification(user.id, is_verified=True, method="disabled")
         else:
-            _append_pending_batch(context, updates)
             has_pending, is_expired = is_verification_pending(user.id)
+            dropped = append_pending_batch(context, updates, user_id=user.id)
+            overflow_notice = (
+                "（待发送队列已满，最早的未验证消息已被丢弃）\n\n"
+                if dropped > 0
+                else ""
+            )
             if has_pending and not is_expired:
                 verification_data = get_pending_verification_message(user.id)
                 if verification_data:
                     question, keyboard = verification_data
                     await message.reply_text(
-                        "您还有未完成的人机验证，请先完成验证后再发送消息。\n\n"
+                        f"{overflow_notice}您还有未完成的人机验证，请先完成验证后再发送消息。\n\n"
                         f"请完成人机验证: \n\n{question}",
                         reply_markup=keyboard,
                     )
                     return
 
             question, keyboard = await create_verification(user.id)
-            await message.reply_text(question, reply_markup=keyboard)
+            await message.reply_text(f"{overflow_notice}{question}", reply_markup=keyboard)
             return
 
     if get_pending_batches(context):
-        _append_pending_batch(context, updates)
+        append_pending_batch(context, updates, user_id=user.id)
         await forward_pending_batches(context, user.id, _forward_verified_messages)
         return
 
@@ -172,20 +256,10 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
         outcome = await _forward_verified_messages(updates, context, user.id)
     except Exception:
         if not get_pending_batches(context):
-            context.user_data["pending_updates"] = [list(updates)]
+            append_pending_batch(context, updates, user_id=user.id)
         raise
     if outcome is False and not get_pending_batches(context):
-        context.user_data["pending_updates"] = [list(updates)]
-
-
-def _append_pending_batch(context: ContextTypes.DEFAULT_TYPE, updates) -> None:
-    batch = sorted(
-        updates,
-        key=lambda item: item.effective_message.message_id,
-    )
-    batches = get_pending_batches(context)
-    batches.append(batch)
-    context.user_data["pending_updates"] = batches
+        append_pending_batch(context, updates, user_id=user.id)
 
 
 def _is_missing_thread_error(error: BadRequest) -> bool:
@@ -302,16 +376,13 @@ async def _forward_verified_messages(
     if forwarded_message_id is None:
         return False
 
-    try:
-        await _send_autoreply_if_enabled(
-            update=update,
-            context=context,
-            user_id=user_id,
-            thread_id=thread_id,
-            forwarded_message_id=forwarded_message_id,
-        )
-    except Exception:
-        logger.exception("自动回复发送失败，原始消息已成功转发")
+    _schedule_autoreply(
+        update=update,
+        context=context,
+        user_id=user_id,
+        thread_id=thread_id,
+        forwarded_message_id=forwarded_message_id,
+    )
     return True
 
 
@@ -330,7 +401,7 @@ async def _send_autoreply_if_enabled(
     forwarded_message_id: int,
 ):
     message = update.effective_message
-    if not message.text or not await db.get_autoreply_enabled():
+    if not getattr(message, "text", None) or not await db.get_autoreply_enabled():
         return
 
     knowledge_base_content = await db.get_all_knowledge_content()

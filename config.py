@@ -34,6 +34,8 @@ class Config:
     
     VERIFICATION_TIMEOUT = int(os.getenv('VERIFICATION_TIMEOUT', '300'))
     MAX_VERIFICATION_ATTEMPTS = int(os.getenv('MAX_VERIFICATION_ATTEMPTS', '3'))
+    MAX_PENDING_BATCHES = int(os.getenv('MAX_PENDING_BATCHES', '5'))
+    VERIFICATION_POOL_SIZE = int(os.getenv('VERIFICATION_POOL_SIZE', '20'))
     
     MAX_MESSAGES_PER_MINUTE = int(os.getenv('MAX_MESSAGES_PER_MINUTE', '30'))
 
@@ -47,6 +49,8 @@ class Config:
             raise ValueError('AI 异常通知间隔必须大于 0')
         if cls.NEW_USER_STRICT_MESSAGES < 0 or cls.AUTO_BLOCK_STRIKES < 0 or cls.MAX_MESSAGES_PER_MINUTE <= 0:
             raise ValueError("新用户严格审查条数与自动封禁次数不得为负，速率限制必须大于 0")
+        if cls.VERIFICATION_TIMEOUT <= 0 or cls.MAX_PENDING_BATCHES <= 0 or cls.VERIFICATION_POOL_SIZE < 0:
+            raise ValueError("验证超时与待发批次上限必须大于 0，验证题池大小不得为负")
         if not cls.BOT_TOKEN:
             raise ValueError("BOT_TOKEN未设置")
         if not cls.FORUM_GROUP_ID or not cls.ADMIN_IDS:

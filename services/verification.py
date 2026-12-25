@@ -56,7 +56,25 @@ def _build_keyboard(verification):
         ]
     ])
 
+def _prune_expired_verifications(now: float | None = None) -> None:
+    current = time.time() if now is None else now
+    timeout = config.VERIFICATION_TIMEOUT
+    for uid in [
+        user_id
+        for user_id, item in pending_verifications.items()
+        if current - item['created_at'] > timeout
+    ]:
+        pending_verifications.pop(uid, None)
+    for uid in [
+        user_id
+        for user_id, until in verification_cooldowns.items()
+        if until <= current
+    ]:
+        verification_cooldowns.pop(uid, None)
+
+
 async def create_verification(user_id: int):
+    _prune_expired_verifications()
     challenge = await ai_service.generate_verification_challenge()
     existing_attempts = pending_verifications.get(user_id, {}).get('attempts', 0)
     verification = _build_verification(challenge, existing_attempts)

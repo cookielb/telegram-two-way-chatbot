@@ -16,13 +16,20 @@ async def post_init(app: Application):
     logger.info("Bot ID: %s 已设置", config.BOT_ID)
     logger.info("Bot Username: %s 已设置", config.BOT_USERNAME)
     await register_bot_commands(app)
-    if config.ENABLE_AI_FILTER:
-        from services.ai_service import ai_service
-        if await ai_service.get_provider() is None:
-            logger.error('AI 审查已启用但当前服务没有密钥；用户消息将直接放行，并在收到消息时通知管理员。请在 /panel 配置 AI 服务。')
+    from services.ai_service import ai_service
+    provider = await ai_service.get_provider()
+    if config.ENABLE_AI_FILTER and provider is None:
+        logger.error('AI 审查已启用但当前服务没有密钥；用户消息将直接放行，并在收到消息时通知管理员。请在 /panel 配置 AI 服务。')
+    if config.VERIFICATION_ENABLED and provider is not None:
+        ai_service.start_verification_pool()
 
 
 async def post_shutdown(app: Application):
+    from handlers.user_handler import drain_background_autoreply_tasks
+    from services.ai_service import ai_service
+
+    await ai_service.stop_verification_pool()
+    await drain_background_autoreply_tasks()
     await db_manager.close()
 
 
