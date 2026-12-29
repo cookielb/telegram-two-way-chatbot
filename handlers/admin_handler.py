@@ -1,4 +1,5 @@
 from telegram import ReplyParameters, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import Forbidden
 from telegram.ext import ContextTypes
 from database import models as db
 from services.media_group_buffer import enqueue_message, replace_buffered_update
@@ -44,18 +45,29 @@ async def _handle_admin_messages(updates, context: ContextTypes.DEFAULT_TYPE):
     if not user:
         return
 
-    if len(updates) == 1:
-        await _send_reply_to_user(updates[0], context, user["user_id"])
-        await db.mark_admin_replied(user["user_id"], first_message.message_thread_id)
+    try:
+        if len(updates) == 1:
+            await _send_reply_to_user(updates[0], context, user["user_id"])
+        else:
+            await relay_media_group(
+                bot=context.bot,
+                messages=[update.effective_message for update in updates],
+                destination_chat_id=user["user_id"],
+                user_id=user["user_id"],
+                source_side="admin",
+            )
+    except Forbidden:
+        await context.bot.send_message(
+            chat_id=first_message.chat_id,
+            message_thread_id=first_message.message_thread_id,
+            text="⚠️ 发送失败：该用户已停用/拉黑机器人或账号已注销，消息无法送达。",
+            reply_parameters=ReplyParameters(
+                message_id=first_message.message_id,
+                allow_sending_without_reply=True,
+            ),
+        )
         return
 
-    await relay_media_group(
-        bot=context.bot,
-        messages=[update.effective_message for update in updates],
-        destination_chat_id=user["user_id"],
-        user_id=user["user_id"],
-        source_side="admin",
-    )
     await db.mark_admin_replied(user["user_id"], first_message.message_thread_id)
 
 
@@ -107,12 +119,24 @@ async def _handle_admin_edits(updates, context: ContextTypes.DEFAULT_TYPE):
     if not user:
         return
 
-    synced = await sync_edited_message(
-        bot=context.bot,
-        message=message,
-        user_id=user["user_id"],
-        source_side="admin",
-    )
+    try:
+        synced = await sync_edited_message(
+            bot=context.bot,
+            message=message,
+            user_id=user["user_id"],
+            source_side="admin",
+        )
+    except Forbidden:
+        await context.bot.send_message(
+            chat_id=message.chat_id,
+            message_thread_id=message.message_thread_id,
+            text="⚠️ 编辑同步失败：该用户已停用/拉黑机器人或账号已注销。",
+            reply_parameters=ReplyParameters(
+                message_id=message.message_id,
+                allow_sending_without_reply=True,
+            ),
+        )
+        return
     if not synced:
         await context.bot.send_message(
             chat_id=message.chat_id,

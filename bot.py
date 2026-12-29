@@ -1,5 +1,6 @@
-import logging
 import asyncio
+import logging
+import sys
 from telegram import Update
 from telegram.ext import Application, ContextTypes
 from config import config
@@ -21,7 +22,7 @@ async def post_init(app: Application):
     if config.ENABLE_AI_FILTER and provider is None:
         logger.error('AI 审查已启用但当前服务没有密钥；用户消息将直接放行，并在收到消息时通知管理员。请在 /panel 配置 AI 服务。')
     if config.VERIFICATION_ENABLED and provider is not None:
-        ai_service.start_verification_pool()
+        ai_service.start_verification_pool(initial_warmup=True)
 
 
 async def post_shutdown(app: Application):
@@ -67,6 +68,7 @@ def main():
     app = (
         Application.builder()
         .token(config.BOT_TOKEN)
+        .concurrent_updates(True)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
@@ -91,3 +93,4 @@ if __name__ == '__main__':
         logging.error(f"启动失败: {e}")
         import traceback
         traceback.print_exc()
+        sys.exit(1)

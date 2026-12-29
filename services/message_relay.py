@@ -447,6 +447,24 @@ def _is_message_not_modified(error: BadRequest) -> bool:
     return "message is not modified" in str(error).lower()
 
 
+def extract_edit_timestamp(message: Message) -> int:
+    edit_date = getattr(message, "edit_date", None)
+    if edit_date is None:
+        return 0
+    if hasattr(edit_date, "timestamp"):
+        return int(edit_date.timestamp())
+    if isinstance(edit_date, (int, float)):
+        return int(edit_date)
+    return 0
+
+
+async def _record_applied_edit_date(mapping: dict, incoming_edit_ts: int, existing_edit_ts: int) -> None:
+    if incoming_edit_ts > existing_edit_ts and mapping.get("id") is not None:
+        update_fn = getattr(db, "update_message_mapping_edit_date", None)
+        if callable(update_fn):
+            await update_fn(mapping["id"], incoming_edit_ts)
+
+
 async def sync_edited_message(
     bot,
     message: Message,
@@ -456,6 +474,18 @@ async def sync_edited_message(
     mapping = await _get_mapping(message, user_id, source_side)
     if not mapping or mapping["user_id"] != user_id:
         return False
+
+    incoming_edit_ts = extract_edit_timestamp(message)
+    existing_edit_ts = int(mapping.get("last_edit_date") or 0)
+    if incoming_edit_ts > 0 and existing_edit_ts > 0 and incoming_edit_ts < existing_edit_ts:
+        logger.info(
+            "跳过过期编辑同步 (%s:%s edit_date=%s < %s)",
+            message.chat_id,
+            message.message_id,
+            incoming_edit_ts,
+            existing_edit_ts,
+        )
+        return True
 
     destination_chat_id = (
         mapping["admin_chat_id"] if source_side == "user" else mapping["user_chat_id"]
@@ -488,28 +518,13 @@ async def sync_edited_message(
                         caption_entities=message.caption_entities,
                         show_caption_above_media=message.show_caption_above_media,
                     )
-                elif message.location:
-                    location = message.location
-                    if location.live_period is None:
-                        await bot.stop_message_live_location(
-                            chat_id=destination_chat_id,
-                            message_id=destination_message_id,
-                        )
-                    else:
-                        await bot.edit_message_live_location(
-                            chat_id=destination_chat_id,
-                            message_id=destination_message_id,
-                            location=location,
-                            horizontal_accuracy=location.horizontal_accuracy,
-                            heading=location.heading,
-                            proximity_alert_radius=location.proximity_alert_radius,
-                            live_period=location.live_period,
-                        )
                 else:
                     return False
+            await _record_applied_edit_date(mapping, incoming_edit_ts, existing_edit_ts)
             return True
         except BadRequest as error:
             if _is_message_not_modified(error):
+                await _record_applied_edit_date(mapping, incoming_edit_ts, existing_edit_ts)
                 return True
             logger.warning(
                 "同步编辑失败 (%s:%s -> %s:%s): %s",

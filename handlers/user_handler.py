@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from telegram import ReplyParameters, Update
+from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 from database import models as db
@@ -135,6 +136,22 @@ async def _resend_message(update: Update, context: ContextTypes.DEFAULT_TYPE, th
     )
 
 
+async def handle_unsupported_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    del context
+    if not update.message or not update.effective_user:
+        return
+    user_id = update.effective_user.id
+    is_blocked, _ = await db.is_blacklisted(user_id)
+    if is_blocked:
+        return
+    is_over_limit, _ = await rate_limiter.check_user_rate_limit(user_id)
+    if is_over_limit:
+        return
+    await update.message.reply_text(
+        "暂不支持转发该类型消息，请发送文字、图片、视频、语音或文件。"
+    )
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
         return
@@ -157,32 +174,54 @@ async def _handle_new_messages(updates, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     user = update.effective_user
 
-    is_over_limit, was_warned = await rate_limiter.check_user_rate_limit(user.id, count=len(updates))
+    is_blocked, _ = await db.is_blacklisted(user.id)
+    if is_blocked:
+        check_fn = getattr(rate_limiter, "check_user_rate_limit", None)
+        if callable(check_fn):
+            blocked_over, _ = await check_fn(user.id, scope="blocked")
+            if blocked_over:
+                return
+        await message.reply_text("你已被封禁，如有疑问请联系管理员。")
+        return
+
+    cooldown_fn = getattr(rate_limiter, "get_cooldown_remaining", None)
+    if callable(cooldown_fn) and cooldown_fn(user.id) > 0:
+        return
+
+    is_over_limit, was_warned = await rate_limiter.check_user_rate_limit(user.id, count=1)
     if is_over_limit:
         if was_warned:
-            await db.add_to_blacklist(
-                user.id,
-                reason="忽略速率限制警告，多次超出限制",
-                blocked_by=config.BOT_ID,
-                permanent=True,
+            escalate_fn = getattr(rate_limiter, "escalate_after_warning", None)
+            action, duration = (
+                await escalate_fn(user.id)
+                if callable(escalate_fn)
+                else ("ban", 0)
             )
-            await db.set_user_blacklist_strikes(user.id, 99)
-            await message.reply_text(
-                "您收到速率警告后仍然超出速率限制，已被永久封禁。\n\n"
-                "如有疑问请联系管理员。"
-            )
+            if action == "cooldown":
+                minutes = max(1, duration // 60)
+                await message.reply_text(
+                    f"您发送消息过于频繁，已被临时禁言 {minutes} 分钟，期间消息将不会转发；继续刷屏将被永久封禁。"
+                )
+            else:
+                await db.add_to_blacklist(
+                    user.id,
+                    reason="多次超出速率限制且无视临时禁言警告",
+                    blocked_by=config.BOT_ID,
+                    permanent=True,
+                )
+                await db.set_user_blacklist_strikes(user.id, 99)
+                clear_pending_batches(context, user.id)
+                await message.reply_text(
+                    "您多次超出速率限制且无视临时禁言警告，已被永久封禁。\n\n"
+                    "如有疑问请联系管理员。"
+                )
         else:
             await rate_limiter.mark_user_warned(user.id)
             await message.reply_text(
                 "警告：您发送消息过于频繁，已超过速率限制。\n\n"
                 f"当前速率限制规则：每分钟最多 {config.MAX_MESSAGES_PER_MINUTE} 条消息。\n\n"
-                "请稍后再试。如果继续超出限制，您将被永久封禁。"
+                "请稍后再试，继续超出限制将触发临时禁言直至永久封禁。"
             )
-        return
-
-    is_blocked, _ = await db.is_blacklisted(user.id)
-    if is_blocked:
-        await message.reply_text("你已被封禁，如有疑问请联系管理员。")
         return
 
     user_data = await db.get_user(user.id)
@@ -364,10 +403,13 @@ async def _forward_verified_messages(
                 invalidate_thread_cache(thread_id)
                 await handle_invalid_thread(update, context, user_id, pending_updates=updates)
                 return False
-            else:
-                logger.warning("发送消息时发生 Telegram 错误: %s", error)
-                await messages[0].reply_text("发送消息时发生未知错误，请稍后再试。")
-            return False
+            logger.warning("发送消息时发生 Telegram BadRequest 错误: %s", error)
+            await messages[0].reply_text("该消息无法转发，请检查内容格式或重新发送。")
+            return True
+        except ValueError as error:
+            logger.info("拒绝不支持的消息或媒体组合: %s", error)
+            await messages[0].reply_text("暂不支持发送该消息或媒体组合，请改发文字或普通媒体文件。")
+            return True
         except Exception:
             logger.exception("发送消息或保存映射失败")
             await messages[0].reply_text("发送消息时发生未知错误，请稍后再试。")
@@ -421,7 +463,7 @@ async def _send_autoreply_if_enabled(
     try:
         user_autoreply = await message.reply_text(
             autoreply_text,
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_parameters=reply_parameters,
         )
     except BadRequest as error:
@@ -436,7 +478,7 @@ async def _send_autoreply_if_enabled(
             )
         ):
             raise
-        logger.warning("自动回复 Markdown 解析失败，使用纯文本: %s", error)
+        logger.warning("自动回复 HTML 解析失败，使用纯文本: %s", error)
         user_autoreply = await message.reply_text(
             autoreply_text,
             reply_parameters=reply_parameters,

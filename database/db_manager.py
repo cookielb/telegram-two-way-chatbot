@@ -193,6 +193,7 @@ class DatabaseManager:
                 admin_message_id INTEGER NOT NULL,
                 thread_id INTEGER NOT NULL,
                 origin_side TEXT NOT NULL CHECK (origin_side IN ('user', 'admin')),
+                last_edit_date INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE (user_chat_id, user_message_id),
@@ -301,6 +302,11 @@ class DatabaseManager:
         for column_name in OBSOLETE_BLACKLIST_COLUMNS:
             if column_name in blacklist_columns:
                 await db.execute(f'ALTER TABLE blacklist DROP COLUMN {column_name}')
+
+        cursor = await db.execute('PRAGMA table_info(message_mappings)')
+        mapping_columns = {row[1] for row in await cursor.fetchall()}
+        if 'last_edit_date' not in mapping_columns:
+            await db.execute('ALTER TABLE message_mappings ADD COLUMN last_edit_date INTEGER NOT NULL DEFAULT 0')
 
         placeholders = ', '.join('?' for _ in OBSOLETE_SETTINGS_KEYS)
         await db.execute(

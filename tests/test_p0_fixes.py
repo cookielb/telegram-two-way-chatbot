@@ -368,3 +368,33 @@ async def test_structured_autoreply_returns_none_when_unanswerable(monkeypatch, 
     )
     monkeypatch.setattr(provider, "_get_model_name", AsyncMock(return_value="test-model"))
     assert await provider.generate_autoreply("无关问题", "知识库") is None
+
+
+@pytest.mark.asyncio
+async def test_unsupported_value_error_does_not_poison_pending_updates(monkeypatch):
+    monkeypatch.setattr(user_handler.rate_limiter, "check_user_rate_limit", AsyncMock(return_value=(False, False)))
+    monkeypatch.setattr(user_handler.db, "is_blacklisted", AsyncMock(return_value=(False, False)))
+    monkeypatch.setattr(user_handler.db, "get_user", AsyncMock(return_value={"is_verified": True}))
+    monkeypatch.setattr(user_handler.db, "update_user_profile", AsyncMock())
+    monkeypatch.setattr(user_handler.db, "get_autoreply_enabled", AsyncMock(return_value=False))
+    monkeypatch.setattr("services.moderation.check_batch", AsyncMock(return_value=True))
+    monkeypatch.setattr(user_handler, "get_or_create_thread", AsyncMock(return_value=(777, False)))
+
+    bad_update = _make_update(1, user_id=3001, text=None)
+    good_update = _make_update(2, user_id=3001, text="normal follow-up")
+    relay = AsyncMock(
+        side_effect=[
+            ValueError("unsupported media combination"),
+            SimpleNamespace(message_id=901),
+        ]
+    )
+    monkeypatch.setattr(user_handler, "relay_message", relay)
+
+    ctx = SimpleNamespace(user_data={}, bot=AsyncMock())
+    await user_handler._handle_new_messages([bad_update], ctx)
+    assert "pending_updates" not in ctx.user_data
+    assert "暂不支持" in bad_update.effective_message.reply_text.await_args.args[0]
+
+    await user_handler._handle_new_messages([good_update], ctx)
+    assert relay.await_count == 2
+    assert "pending_updates" not in ctx.user_data

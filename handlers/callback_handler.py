@@ -1,10 +1,12 @@
 import asyncio
+import html
 import logging
 import re
 import secrets
 from types import SimpleNamespace
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
@@ -120,16 +122,16 @@ async def _render_ai_settings_view():
     provider_name = "Gemini" if current_provider == 'gemini' else "OpenAI"
 
     message = (
-        f"🤖 **AI 模型设置**\n\n"
-        f"当前提供商: `{provider_name}`\n\n"
-        f"**Gemini 模型**:\n"
-        f"• 审查: `{settings.get('gemini_model_filter', 'N/A')}`\n"
-        f"• 验证: `{settings.get('gemini_model_verification', 'N/A')}`\n"
-        f"• 回复: `{settings.get('gemini_model_autoreply', 'N/A')}`\n\n"
-        f"**OpenAI 模型**:\n"
-        f"• 审查: `{settings.get('openai_model_filter', 'N/A')}`\n"
-        f"• 验证: `{settings.get('openai_model_verification', 'N/A')}`\n"
-        f"• 回复: `{settings.get('openai_model_autoreply', 'N/A')}`\n\n"
+        f"🤖 <b>AI 模型设置</b>\n\n"
+        f"当前提供商: <code>{html.escape(provider_name)}</code>\n\n"
+        f"<b>Gemini 模型</b>:\n"
+        f"• 审查: <code>{html.escape(settings.get('gemini_model_filter', 'N/A'))}</code>\n"
+        f"• 验证: <code>{html.escape(settings.get('gemini_model_verification', 'N/A'))}</code>\n"
+        f"• 回复: <code>{html.escape(settings.get('gemini_model_autoreply', 'N/A'))}</code>\n\n"
+        f"<b>OpenAI 模型</b>:\n"
+        f"• 审查: <code>{html.escape(settings.get('openai_model_filter', 'N/A'))}</code>\n"
+        f"• 验证: <code>{html.escape(settings.get('openai_model_verification', 'N/A'))}</code>\n"
+        f"• 回复: <code>{html.escape(settings.get('openai_model_autoreply', 'N/A'))}</code>\n\n"
         f"请选择要配置的项目:"
     )
 
@@ -336,7 +338,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == 'panel_reviews':
-        if not await db.is_admin(user_id):
+        if not await _require_admin(query, user_id):
             return
         from services.moderation_review import show_reviews
         await show_reviews(
@@ -411,7 +413,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             message,
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("panel_blacklist_page_"):
@@ -430,7 +432,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data == "panel_stats":
@@ -443,7 +445,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard or _PANEL_BACK_KEYBOARD,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("panel_stats_all_users_page_"):
@@ -462,7 +464,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard or _PANEL_BACK_KEYBOARD,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("panel_filtered_page_"):
@@ -505,14 +507,14 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
             return
 
         message, keyboard = await _render_autoreply_menu()
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data == "panel_ai_settings":
         if not await _require_admin(query, user_id):
             return
 
         message, keyboard = await _render_ai_settings_view()
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data.startswith("ai_set_provider_"):
         if not await _require_admin(query, user_id, alert=False):
@@ -527,7 +529,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
 
         await query.answer(f"已切换 AI 提供商为 {new_provider.upper()}")
         message, keyboard = await _render_ai_settings_view()
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data.startswith("ai_config_models_"):
         if not await _require_admin(query, user_id, alert=False):
@@ -606,7 +608,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.answer(f"自动回复已{new_status}", show_alert=True)
 
         message, keyboard = await _render_autoreply_menu()
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data.startswith("panel_autoreply_kb_list_page_"):
         if not await _require_admin(query, user_id):
@@ -618,7 +620,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
             page = 1
 
         message, keyboard = await _render_kb_list_view(page)
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data.startswith("panel_autoreply_kb_view_"):
         if not await _require_admin(query, user_id):
@@ -636,12 +638,12 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
             return
 
         message = (
-            f"知识条目详情\n\n"
-            f"ID: {entry['id']}\n"
-            f"标题: {entry['title']}\n"
-            f"内容: {entry['content']}\n\n"
-            f"创建时间: {entry['created_at']}\n"
-            f"更新时间: {entry['updated_at']}"
+            f"<b>知识条目详情</b>\n\n"
+            f"ID: <code>{entry['id']}</code>\n"
+            f"标题: {html.escape(str(entry['title']))}\n"
+            f"内容: {html.escape(str(entry['content']))}\n\n"
+            f"创建时间: {html.escape(str(entry['created_at']))}\n"
+            f"更新时间: {html.escape(str(entry['updated_at']))}"
         )
         keyboard = [
             [
@@ -654,7 +656,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             message,
             reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("panel_autoreply_kb_edit_"):
@@ -673,15 +675,15 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
             return
 
         await query.edit_message_text(
-            f"编辑知识条目\n\n"
-            f"ID: {entry['id']}\n"
-            f"标题: {entry['title']}\n"
-            f"内容: {entry['content']}\n\n"
+            f"<b>编辑知识条目</b>\n\n"
+            f"ID: <code>{entry['id']}</code>\n"
+            f"标题: {html.escape(str(entry['title']))}\n"
+            f"内容: {html.escape(str(entry['content']))}\n\n"
             f"请使用以下格式发送编辑命令：\n"
-            f"`/autoreply edit {entry_id} <新标题> <新内容>`\n\n"
+            f"<code>/autoreply edit {entry_id} &lt;新标题&gt; &lt;新内容&gt;</code>\n\n"
             f"示例：\n"
-            f"`/autoreply edit {entry_id} 新标题 新内容`",
-            parse_mode='Markdown',
+            f"<code>/autoreply edit {entry_id} 新标题 新内容</code>",
+            parse_mode=ParseMode.HTML,
             reply_markup=_PANEL_BACK_KEYBOARD,
         )
 
@@ -704,19 +706,19 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.answer(f"已删除: {entry['title']}", show_alert=True)
 
         message, keyboard = await _render_kb_list_view(1)
-        await query.edit_message_text(message, reply_markup=keyboard, parse_mode='Markdown')
+        await query.edit_message_text(message, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     elif data == "panel_autoreply_kb_add":
         if not await _require_admin(query, user_id):
             return
 
         await query.edit_message_text(
-            "添加知识条目\n\n"
+            "<b>添加知识条目</b>\n\n"
             "请使用以下格式发送新条目：\n"
-            "`/autoreply add <标题> <内容>`\n\n"
+            "<code>/autoreply add &lt;标题&gt; &lt;内容&gt;</code>\n\n"
             "示例：\n"
-            "`/autoreply add 常见问题 这是问题的答案`",
-            parse_mode='Markdown',
+            "<code>/autoreply add 常见问题 这是问题的答案</code>",
+            parse_mode=ParseMode.HTML,
             reply_markup=_PANEL_BACK_KEYBOARD,
         )
 
@@ -780,7 +782,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("panel_exemptions_page_"):
@@ -797,7 +799,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith("admin_remove_exemption_"):
@@ -818,7 +820,7 @@ async def _handle_callback_query(query, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(
             text=message,
             reply_markup=keyboard,
-            parse_mode='Markdown',
+            parse_mode=ParseMode.HTML,
         )
 
     elif data.startswith(("autoreply_", "stats_", "blacklist_page_", "filtered_page_")):

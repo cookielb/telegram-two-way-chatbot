@@ -215,7 +215,7 @@ async def test_autoreply_explicitly_replies_to_original_user_message(monkeypatch
 
     reply_text.assert_awaited_once()
     kwargs = reply_text.await_args.kwargs
-    assert kwargs["parse_mode"] == "Markdown"
+    assert kwargs["parse_mode"] == "HTML"
     assert isinstance(kwargs["reply_parameters"], ReplyParameters)
     assert kwargs["reply_parameters"].message_id == message.message_id
     assert kwargs["reply_parameters"].allow_sending_without_reply is True
@@ -249,10 +249,10 @@ async def test_autoreply_bad_markdown_retries_once_as_plain_text(monkeypatch):
     )
 
     assert reply_text.await_count == 2
-    markdown_call, plain_text_call = reply_text.await_args_list
-    assert markdown_call.kwargs["parse_mode"] == "Markdown"
+    html_call, plain_text_call = reply_text.await_args_list
+    assert html_call.kwargs["parse_mode"] == "HTML"
     assert "parse_mode" not in plain_text_call.kwargs
-    for reply_call in (markdown_call, plain_text_call):
+    for reply_call in (html_call, plain_text_call):
         parameters = reply_call.kwargs["reply_parameters"]
         assert parameters.message_id == message.message_id
         assert parameters.allow_sending_without_reply is True

@@ -47,6 +47,7 @@ async def test_initialize_creates_message_mappings_table_and_indexes(tmp_path):
         "admin_message_id",
         "thread_id",
         "origin_side",
+        "last_edit_date",
         "created_at",
         "updated_at",
     } == set(columns)
