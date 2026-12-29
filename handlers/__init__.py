@@ -1,6 +1,6 @@
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
 from .command_handler import start, help_command, block, unblock, getid, autoreply, panel, exempt
-from .user_handler import handle_edited_message, handle_message
+from .user_handler import handle_edited_message, handle_message, handle_unsupported_message
 from .callback_handler import handle_callback
 from .admin_handler import handle_admin_edit, handle_admin_reply
 from config import config
@@ -16,34 +16,36 @@ def register_handlers(app: Application):
         start,
         filters=new_message & filters.ChatType.PRIVATE,
     ))
+    app.add_handler(CommandHandler(
+        "help",
+        help_command,
+        filters=new_message & filters.ChatType.PRIVATE,
+    ))
     
     if config.FORUM_GROUP_ID and config.ADMIN_IDS:
         relayable_content = (
             filters.TEXT
             | filters.ANIMATION
             | filters.AUDIO
-            | filters.CONTACT
-            | filters.Dice.ALL
             | filters.Document.ALL
-            | filters.GAME
-            | filters.LOCATION
             | filters.PHOTO
-            | filters.POLL
             | filters.Sticker.ALL
-            | filters.STORY
-            | filters.VENUE
             | filters.VIDEO
             | filters.VIDEO_NOTE
             | filters.VOICE
         )
+        unsupported_content = (
+            filters.CONTACT
+            | filters.Dice.ALL
+            | filters.GAME
+            | filters.LOCATION
+            | filters.POLL
+            | filters.STORY
+            | filters.VENUE
+        )
         admin_chat = filters.Chat(chat_id=config.FORUM_GROUP_ID)
         configured_admin = filters.User(user_id=config.ADMIN_IDS)
 
-        app.add_handler(CommandHandler(
-            "help",
-            help_command,
-            filters=new_message & filters.ChatType.PRIVATE,
-        ))
         app.add_handler(CommandHandler("block", block, filters=new_message))
         app.add_handler(CommandHandler("unblock", unblock, filters=new_message))
         app.add_handler(CommandHandler("panel", panel, filters=new_message))
@@ -66,6 +68,12 @@ def register_handlers(app: Application):
             filters.UpdateType.MESSAGE & relayable_content &
             filters.ChatType.PRIVATE,
             handle_message
+        ))
+
+        app.add_handler(MessageHandler(
+            filters.UpdateType.MESSAGE & unsupported_content &
+            filters.ChatType.PRIVATE,
+            handle_unsupported_message
         ))
 
         app.add_handler(MessageHandler(

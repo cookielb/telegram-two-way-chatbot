@@ -7,8 +7,10 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from config import config
 from database import models as db
 from database import moderation_store as store
+from services.blacklist import block_user
 from services.media_group_buffer import enqueue_serialized
 from services.snapshot_sender import send_snapshot
+from utils.decorators import allow_public_command
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +53,8 @@ async def notify_review(context, review_id):
 
 async def show_reviews(update, context):
     if not await db.is_admin(update.effective_user.id):
-        await update.effective_message.reply_text('您没有权限。')
+        if await allow_public_command(update.effective_user.id):
+            await update.effective_message.reply_text('您没有权限。')
         return
     before = None
     if context.args:
@@ -72,7 +75,8 @@ async def show_reviews(update, context):
 
 async def show_audit(update, context):
     if not await db.is_admin(update.effective_user.id):
-        await update.effective_message.reply_text('您没有权限。')
+        if await allow_public_command(update.effective_user.id):
+            await update.effective_message.reply_text('您没有权限。')
         return
     try:
         if context.args:
@@ -141,19 +145,40 @@ async def handle_review_callback(query, context):
         if action in {'reject', 'block', 'sent'}:
             if action == 'sent' and current['status'] != 'uncertain':
                 return
-            if action == 'block':
-                await db.add_to_blacklist(current['user_id'], '管理员确认广告', query.from_user.id, permanent=True)
+            if action in {'reject', 'block'}:
+                raw_updates = json.loads(current['snapshot'])
+                raw_msg = (raw_updates[0].get('message') or raw_updates[0].get('edited_message') or {}) if raw_updates else {}
+                msg_id = raw_msg.get('message_id') or 0
+                content = raw_msg.get('text') or raw_msg.get('caption')
+                verdict_reason = json.loads(current['verdict']).get('reason') or '管理员确认违规'
+                await db.save_filtered_message(
+                    current['user_id'],
+                    msg_id,
+                    content,
+                    f"人工确认违规：{verdict_reason}",
+                )
             await store.resolve_review(review_id, 'allowed' if action == 'sent' else 'confirmed_ad',
                                        query.from_user.id, action)
+            if action == 'block':
+                await block_user(current['user_id'], '管理员确认广告', query.from_user.id, permanent=True)
         else:
             blocked, _ = await db.is_blacklisted(current['user_id'])
             if blocked:
                 await query.message.reply_text('该用户已被封禁，请先解封再处理。')
                 return
+            updates = [Update.de_json(raw, context.bot) for raw in json.loads(current['snapshot'])]
+            if current['operation'] == 'edit':
+                from services.message_relay import extract_edit_timestamp
+                edit_msg = updates[0].effective_message
+                mapping = await db.get_message_mapping_by_user_endpoint(edit_msg.chat_id, edit_msg.message_id)
+                incoming_edit_ts = extract_edit_timestamp(edit_msg)
+                if mapping and incoming_edit_ts > 0 and int(mapping.get('last_edit_date') or 0) > incoming_edit_ts:
+                    await store.resolve_review(review_id, 'superseded', query.from_user.id, '已有更新的编辑版本生效')
+                    await query.edit_message_text(f'审核 #{review_id} 已归档：该消息已有更新的编辑版本生效', reply_markup=None)
+                    return
             if not await store.claim_review(review_id, query.from_user.id):
                 await query.message.reply_text('正在处理或发送结果未确认，请核对话题后处理。')
                 return
-            updates = [Update.de_json(raw, context.bot) for raw in json.loads(current['snapshot'])]
             user_context = SimpleNamespace(bot=context.bot, application=context.application,
                                            bot_data=context.bot_data, user_data={}, args=[])
             try:
@@ -165,6 +190,14 @@ async def handle_review_callback(query, context):
                     from handlers.user_handler import _forward_verified_messages
                     success = await _forward_verified_messages(updates, user_context,
                                                                current['user_id'], moderation_approved=True)
+                    if success:
+                        user_record = await db.get_user(current['user_id'])
+                        if user_record and not user_record.get('is_verified'):
+                            await db.update_user_verification(
+                                current['user_id'],
+                                is_verified=True,
+                                method='manual_review',
+                            )
                 if not success:
                     raise RuntimeError('Delivery not confirmed')
                 for item in updates:

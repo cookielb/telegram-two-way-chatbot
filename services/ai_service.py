@@ -21,6 +21,7 @@ from services.moderation_rules import ADVERTISING_PROMPT, message_text, protect_
 
 logger = logging.getLogger(__name__)
 _POOL_ERROR_BACKOFF_SECONDS = 30.0
+_INITIAL_POOL_WARMUP_SIZE = 3
 
 
 def _normalize_model_name(raw_name) -> str:
@@ -83,10 +84,10 @@ VERIFICATION_CHALLENGE_PROMPT = """
 AUTOREPLY_SYSTEM_PROMPT = """你是一个客服助手，必须严格根据提供的知识库内容来回答用户的问题。
 **重要规则：**
 1. 你只能根据知识库中的内容来回答用户的问题，严禁编造、猜测或提供知识库中没有的信息。
-2. 仅输出严格的 JSON 对象，不要包含 Markdown 代码块或任何额外说明，字段如下：
+2. 仅输出严格的 JSON 对象，不要包含代码块或任何额外说明，字段如下：
    - `answerable` (boolean): 仅当知识库中有足够信息直接回答用户问题时为 `true`，否则为 `false`。
-   - `answer` (string): 当 `answerable` 为 `true` 时填写给用户的回复（使用 Markdown 格式，允许礼貌用语如“抱歉给您带来不便”）；当 `answerable` 为 `false` 时填空字符串 `""`。
-3. Markdown 可使用：**粗体**、*斜体*、`代码`、列表（- 或 1.）、> 引用块。"""
+   - `answer` (string): 当 `answerable` 为 `true` 时填写给用户的回复（允许礼貌用语如“抱歉给您带来不便”）；当 `answerable` 为 `false` 时填空字符串 `""`。
+3. `answer` 请使用简洁的 Telegram HTML 格式（仅使用 `<b>粗体</b>`、`<i>斜体</i>`、`<code>代码</code>`、`<pre>代码块</pre>`，列表使用普通换行加 `- ` 或 `1. `；普通文本中的 `<`、`>`、`&` 需转义为 `&lt;`、`&gt;`、`&amp;`，不要使用 Markdown 星号或反引号）。"""
 
 _VERIFICATION_GEMINI_SCHEMA = types.Schema(
     type='OBJECT',
@@ -478,8 +479,15 @@ class AIService:
             cls._instance._verification_pool = deque()
             cls._instance._pool_refill_task = None
             cls._instance._pool_enabled = False
+            cls._instance._pool_warmup_only = False
             cls._instance._pool_backoff_until = 0.0
         return cls._instance
+
+    def _target_pool_size(self) -> int:
+        full_size = max(0, config.VERIFICATION_POOL_SIZE)
+        if self._pool_warmup_only:
+            return min(_INITIAL_POOL_WARMUP_SIZE, full_size)
+        return full_size
 
     def invalidate_settings_cache(self):
         self._settings_cache.clear()
@@ -492,12 +500,14 @@ class AIService:
         if self._pool_enabled:
             self._maybe_schedule_pool_refill()
 
-    def start_verification_pool(self) -> None:
+    def start_verification_pool(self, *, initial_warmup: bool = False) -> None:
         self._pool_enabled = True
+        self._pool_warmup_only = initial_warmup
         self._maybe_schedule_pool_refill()
 
     async def stop_verification_pool(self) -> None:
         self._pool_enabled = False
+        self._pool_warmup_only = False
         task = self._pool_refill_task
         self._pool_refill_task = None
         if task is not None and not task.done():
@@ -510,9 +520,10 @@ class AIService:
         self._pool_backoff_until = 0.0
 
     def _maybe_schedule_pool_refill(self) -> None:
-        if not self._pool_enabled or config.VERIFICATION_POOL_SIZE <= 0:
+        target = self._target_pool_size()
+        if not self._pool_enabled or target <= 0:
             return
-        if len(self._verification_pool) >= config.VERIFICATION_POOL_SIZE:
+        if len(self._verification_pool) >= target:
             return
         if time.monotonic() < self._pool_backoff_until:
             return
@@ -529,11 +540,17 @@ class AIService:
         )
 
     async def _refill_verification_pool(self) -> None:
-        target = config.VERIFICATION_POOL_SIZE
+        target = self._target_pool_size()
         max_attempts = target * 2
         attempts = 0
         try:
-            while self._pool_enabled and len(self._verification_pool) < target and attempts < max_attempts:
+            while (
+                self._pool_enabled
+                and len(self._verification_pool) < self._target_pool_size()
+                and attempts < max_attempts
+            ):
+                target = self._target_pool_size()
+                max_attempts = max(max_attempts, target * 2)
                 attempts += 1
                 provider = await self.get_provider()
                 if provider is None:
@@ -552,7 +569,8 @@ class AIService:
                     return
                 if not self._pool_enabled:
                     return
-                if len(self._verification_pool) < target:
+                existing_questions = {item["question"] for item in self._verification_pool}
+                if len(self._verification_pool) < self._target_pool_size() and raw["question"] not in existing_questions:
                     self._verification_pool.append(raw)
         finally:
             if self._pool_refill_task is asyncio.current_task():
@@ -636,6 +654,7 @@ class AIService:
         if not provider:
             return {**_get_local_question(), 'fallback_reason': '当前 AI 服务未配置密钥'}
 
+        self._pool_warmup_only = False
         expected_provider = getattr(provider, 'provider_name', None)
         expected_model = (
             await provider._get_model_name('verification')

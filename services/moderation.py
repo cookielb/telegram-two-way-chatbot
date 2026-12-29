@@ -97,7 +97,7 @@ async def assess(
             image_bytes = await sticker_to_image(sticker_bytes)
         # No claim that video/audio/documents are scanned: quarantine them for human review.
         unsupported = any(getattr(message, kind, None) for kind in
-                          ('video', 'animation', 'video_note', 'voice', 'audio', 'document', 'story'))
+                          ('video', 'animation', 'video_note', 'voice', 'audio', 'document'))
         unsupported = unsupported or bool(message.sticker and
                                            (message.sticker.is_animated or message.sticker.is_video))
         if unsupported or (not text.strip() and not image_bytes):

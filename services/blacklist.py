@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
+import html
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from database import models as db
+from database import moderation_store as store
 from services.rate_limiter import rate_limiter
 
 
 async def block_user(user_id: int, reason: str, admin_id: int, permanent: bool = True):
     await db.add_to_blacklist(user_id, reason, admin_id, permanent)
+    await store.supersede_held_reviews(user_id, f"用户已被管理员 {admin_id} 拉黑")
     return f"用户 {user_id} 已被管理员{'永久' if permanent else ''}拉黑。\n原因: {reason}"
 
 
@@ -18,12 +21,10 @@ async def unblock_user(user_id: int):
     return f"用户 {user_id} 已被管理员解封。"
 
 
-def _safe_text_for_markdown(text: str) -> str:
+def _safe_html(text: str | None) -> str:
     if not text:
-        return text
-
-    dangerous_chars = r'_*[]()`'
-    return "".join(f"\\{char}" if char in dangerous_chars else char for char in text)
+        return ""
+    return html.escape(str(text))
 
 
 async def get_blacklist_keyboard(page: int = 1, per_page: int = 5):
@@ -42,7 +43,7 @@ async def get_blacklist_keyboard(page: int = 1, per_page: int = 5):
         return "黑名单中没有用户。", InlineKeyboardMarkup([back_row])
 
     keyboard = []
-    message = f"黑名单用户列表 (第 {page}/{total_pages} 页)\n\n"
+    message = f"<b>黑名单用户列表</b> (第 {page}/{total_pages} 页)\n\n"
 
     for idx, user in enumerate(blacklist_users, 1):
         user_id = user.get('user_id')
@@ -50,15 +51,11 @@ async def get_blacklist_keyboard(page: int = 1, per_page: int = 5):
         username = user.get('username')
         reason = user.get('reason') or '无'
 
-        safe_first_name = _safe_text_for_markdown(first_name)
-        safe_username = _safe_text_for_markdown(username) if username else None
-        safe_reason = _safe_text_for_markdown(reason)
+        user_info = _safe_html(first_name)
+        if username:
+            user_info += f" (@{_safe_html(username)})"
 
-        user_info = f"{safe_first_name}"
-        if safe_username:
-            user_info += f" (@{safe_username})"
-
-        message += f"{idx}. {user_info} (`{user_id}`)\n原因: {safe_reason}\n\n"
+        message += f"{idx}. {user_info} (<code>{user_id}</code>)\n原因: {_safe_html(reason)}\n\n"
 
         keyboard.append([
             InlineKeyboardButton(f"解封 {first_name}", callback_data=f"admin_unblock_{user_id}")
@@ -98,7 +95,7 @@ async def get_all_users_keyboard(
         return "没有用户。", None
 
     keyboard = []
-    message = f"所有用户列表 (第 {page}/{total_pages} 页)\n\n"
+    message = f"<b>所有用户列表</b> (第 {page}/{total_pages} 页)\n\n"
 
     for idx, user in enumerate(users, 1):
         user_id = user.get('user_id')
@@ -107,18 +104,15 @@ async def get_all_users_keyboard(
         is_blacklisted = user.get('is_blacklisted', 0)
         spam_count = user.get('spam_count', 0)
 
-        safe_first_name = _safe_text_for_markdown(first_name)
-        safe_username = _safe_text_for_markdown(username) if username else None
-
-        user_info = f"{safe_first_name}"
-        if safe_username:
-            user_info += f" (@{safe_username})"
+        user_info = _safe_html(first_name)
+        if username:
+            user_info += f" (@{_safe_html(username)})"
 
         blacklist_status = "是" if is_blacklisted else "否"
         has_spam = "是" if spam_count > 0 else "否"
 
         message += (
-            f"{idx}. {user_info} (`{user_id}`)\n"
+            f"{idx}. {user_info} (<code>{user_id}</code>)\n"
             f"   是否被拉黑: {blacklist_status}\n"
             f"   是否发送过垃圾信息: {has_spam}\n"
             f"   发送垃圾信息条数: {spam_count}\n\n"
@@ -152,7 +146,7 @@ async def get_exemptions_keyboard(page: int = 1, per_page: int = 5):
         return "豁免名单中没有用户。", None
 
     keyboard = []
-    message = f"豁免名单 (第 {page}/{total_pages} 页)\n\n"
+    message = f"<b>豁免名单</b> (第 {page}/{total_pages} 页)\n\n"
 
     for idx, exemption in enumerate(exemptions, 1):
         user_id = exemption.get('user_id')
@@ -162,13 +156,9 @@ async def get_exemptions_keyboard(page: int = 1, per_page: int = 5):
         expires_at = exemption.get('expires_at')
         reason = exemption.get('reason') or '无'
 
-        safe_first_name = _safe_text_for_markdown(first_name)
-        safe_username = _safe_text_for_markdown(username) if username else None
-        safe_reason = _safe_text_for_markdown(reason)
-
-        user_info = f"{safe_first_name}"
-        if safe_username:
-            user_info += f" (@{safe_username})"
+        user_info = _safe_html(first_name)
+        if username:
+            user_info += f" (@{_safe_html(username)})"
 
         exemption_type = "永久豁免" if is_permanent else "临时豁免"
         expires_info = ""
@@ -179,16 +169,16 @@ async def get_exemptions_keyboard(page: int = 1, per_page: int = 5):
                     expires_datetime = expires_datetime.replace(tzinfo=timezone.utc)
                 now = datetime.now(timezone.utc)
                 if expires_datetime > now:
-                    expires_info = f"\n到期时间: {expires_at}"
+                    expires_info = f"\n到期时间: {_safe_html(expires_at)}"
                 else:
                     expires_info = "\n已过期"
             except Exception:
-                expires_info = f"\n到期时间: {expires_at}"
+                expires_info = f"\n到期时间: {_safe_html(expires_at)}"
 
         message += (
-            f"{idx}. {user_info} (`{user_id}`)\n"
+            f"{idx}. {user_info} (<code>{user_id}</code>)\n"
             f"   类型: {exemption_type}\n"
-            f"   原因: {safe_reason}{expires_info}\n\n"
+            f"   原因: {_safe_html(reason)}{expires_info}\n\n"
         )
 
         keyboard.append([

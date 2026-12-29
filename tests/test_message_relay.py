@@ -14,7 +14,6 @@ from telegram import (
     InputMediaPhoto,
     InputMediaVideo,
     LinkPreviewOptions,
-    Location,
     Message,
     MessageEntity,
     MessageId,
@@ -777,7 +776,6 @@ async def test_unmapped_edit_returns_false_without_editing(monkeypatch):
     bot.edit_message_text.assert_not_awaited()
     bot.edit_message_media.assert_not_awaited()
     bot.edit_message_caption.assert_not_awaited()
-    bot.edit_message_live_location.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -813,76 +811,6 @@ async def test_admin_text_edit_dispatches_to_mapped_user_message(monkeypatch):
         entities=source.entities,
         link_preview_options=source.link_preview_options,
     )
-
-
-@pytest.mark.asyncio
-async def test_live_location_edit_preserves_all_dynamic_fields(monkeypatch):
-    location = Location(
-        longitude=120.5,
-        latitude=30.25,
-        horizontal_accuracy=12.5,
-        live_period=900,
-        heading=180,
-        proximity_alert_radius=75,
-    )
-    source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
-        location=location,
-    )
-    monkeypatch.setattr(
-        message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
-    )
-    bot = AsyncMock()
-
-    synced = await message_relay.sync_edited_message(
-        bot=bot,
-        message=source,
-        user_id=USER_ID,
-        source_side="user",
-    )
-
-    assert synced is True
-    bot.edit_message_live_location.assert_awaited_once_with(
-        chat_id=ADMIN_CHAT_ID,
-        message_id=501,
-        location=location,
-        horizontal_accuracy=12.5,
-        heading=180,
-        proximity_alert_radius=75,
-        live_period=900,
-    )
-
-
-@pytest.mark.asyncio
-async def test_stopped_live_location_stops_counterpart(monkeypatch):
-    source = _message(
-        chat_id=USER_CHAT_ID,
-        message_id=101,
-        location=Location(longitude=120.5, latitude=30.25),
-    )
-    monkeypatch.setattr(
-        message_relay.db,
-        "get_message_mapping_by_user_endpoint",
-        AsyncMock(return_value=_mapping()),
-    )
-    bot = AsyncMock()
-
-    synced = await message_relay.sync_edited_message(
-        bot=bot,
-        message=source,
-        user_id=USER_ID,
-        source_side="user",
-    )
-
-    assert synced is True
-    bot.stop_message_live_location.assert_awaited_once_with(
-        chat_id=ADMIN_CHAT_ID,
-        message_id=501,
-    )
-    bot.edit_message_live_location.assert_not_awaited()
 
 
 def _photo_message():

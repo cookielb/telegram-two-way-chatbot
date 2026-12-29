@@ -5,7 +5,9 @@ from types import ModuleType, SimpleNamespace
 
 from telegram import (
     Chat,
+    Dice,
     Invoice,
+    Location,
     Message,
     MessageEntity,
     PaidMediaInfo,
@@ -114,7 +116,11 @@ def _load_handler_registration(monkeypatch):
     user_module = _stub_module(
         monkeypatch,
         "handlers.user_handler",
-        ["handle_edited_message", "handle_message"],
+        [
+            "handle_edited_message",
+            "handle_message",
+            "handle_unsupported_message",
+        ],
     )
     _stub_module(monkeypatch, "handlers.callback_handler", ["handle_callback"])
     admin_module = _stub_module(
@@ -334,6 +340,23 @@ def test_relay_filter_accepts_copyable_media_and_rejects_noncopyable_media(
     assert bool(user_handler.check_update(Update(update_id=11, message=photo))) is True
     assert bool(user_handler.check_update(Update(update_id=12, message=invoice))) is False
     assert bool(user_handler.check_update(Update(update_id=13, message=paid_media))) is False
+
+    unsupported_handler = _handler_by_callback(
+        application,
+        user_module.handle_unsupported_message,
+    )
+    location_msg = _attachment_message(
+        attachment={"location": Location(longitude=120.5, latitude=30.25)},
+    )
+    dice_msg = _attachment_message(
+        attachment={"dice": Dice(value=6, emoji="🎲")},
+    )
+    assert bool(user_handler.check_update(Update(update_id=16, message=location_msg))) is False
+    assert bool(user_handler.check_update(Update(update_id=17, message=dice_msg))) is False
+    assert bool(unsupported_handler.check_update(Update(update_id=16, message=location_msg))) is True
+    assert bool(unsupported_handler.check_update(Update(update_id=17, message=dice_msg))) is True
+    assert bool(unsupported_handler.check_update(Update(update_id=11, message=photo))) is False
+    assert bool(unsupported_handler.check_update(Update(update_id=12, message=invoice))) is False
 
 
 def test_unknown_commands_fall_through_to_relay_handlers(monkeypatch):

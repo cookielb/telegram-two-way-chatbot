@@ -198,6 +198,18 @@ async def get_message_mapping_by_admin_endpoint(chat_id: int, message_id: int):
         )
 
 
+async def update_message_mapping_edit_date(mapping_id: int, edit_timestamp: int) -> None:
+    async with db_manager.get_connection() as db:
+        await db.execute(
+            '''UPDATE message_mappings
+               SET last_edit_date = MAX(COALESCE(last_edit_date, 0), ?),
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?''',
+            (int(edit_timestamp), mapping_id),
+        )
+        await db.commit()
+
+
 async def mark_admin_replied(user_id: int, thread_id: int):
     """Trust only the conversation to which the reply was delivered."""
     async with db_manager.get_connection() as db:
